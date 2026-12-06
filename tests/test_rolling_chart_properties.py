@@ -50,8 +50,9 @@ def test_dynamic_chart_invariants(qapp, samples):
         all_y = []
         for i, series in enumerate(chart.series):
             points = series.points()
-            # 1. The window never holds more than WINDOW + 1 points.
-            assert len(points) <= WINDOW + 1
+            # 1. The window never holds more than WINDOW + 2 points (the
+            #    newest one and one off the left edge, for smooth scrolling).
+            assert len(points) <= WINDOW + 2
             for p in points:
                 # 2. Displayed value x current unit == the raw value that went in.
                 assert p.y() * divisor == pytest.approx(raw[i][int(p.x())], rel=1e-9, abs=1e-6)

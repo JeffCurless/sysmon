@@ -330,3 +330,26 @@ def test_about_shortens_home_to_tilde(make_window, monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     window = make_window("")
     assert "<tt>~/sysmon.ini</tt>" in window.about_text()
+
+
+def test_frame_timer_scrolls_only_shown_charts(make_window, qtbot):
+    window = make_window("")
+    window.show()
+    qtbot.waitExposed(window)
+    qtbot.wait(50)                                # let the saved layout be applied
+    window.io_section.setExpanded(False)          # collapsed: not animated
+    io_max = window.io_chart.axis_x.max()
+    use_max = window.use_chart.axis_x.max()
+    qtbot.wait(300)                               # several frames
+    assert window.use_chart.axis_x.max() > use_max
+    assert window.io_chart.axis_x.max() == io_max
+
+
+def test_drive_temperature_is_read_in_background(make_window, qtbot):
+    window = make_window("")
+    window.show()                                 # hidden charts don't collect
+    qtbot.waitExposed(window)
+    nvme = window.cpu_chart.series[1]
+    qtbot.waitUntil(lambda: window._temp_future is None or window._temp_future.done())
+    window.refresh_metrics()                      # picks up the finished reading
+    assert nvme.points()[-1].y() == 40.0      # tests/fixtures/smartctl/nvme0n1.txt

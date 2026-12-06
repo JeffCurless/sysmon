@@ -16,12 +16,13 @@ provides the File, View and Help menus.  Settings come from the user's file
 Requires: PyQt6 (including QtCharts), gpiozero, RPi.GPIO, smartmontools.
 """
 
+from concurrent.futures import Future, ThreadPoolExecutor
 import html
 import math
 import os
 import sys
 
-from PyQt6.QtCore import QTimer, QUrl, QSettings
+from PyQt6.QtCore import QElapsedTimer, QTimer, QUrl, QSettings, Qt
 from PyQt6.QtGui import QPalette, QColor, QAction, QDesktopServices
 from PyQt6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QMainWindow, QMenu, QMenuBar,
                              QMessageBox, QWidget, QGridLayout)
@@ -40,6 +41,8 @@ from version import version
 # --------------------------
 # Globals
 # --------------------------
+
+FRAME_MS    = 33     # smooth-scroll frame period (~30 fps)
 
 MIN_WIDTH   = 1000
 MIN_HEIGHT  = 800
@@ -118,6 +121,14 @@ class MonitorWindow(QMainWindow):
         self.cpuload    = CPULoad()
         self.caseFan = self._open_case_fan(self.config.getValue( 'cooling', 'casefan', None ))
         self.multiDrive = multiDriveStat()
+
+        # Drive temperatures come from ``sudo smartctl``, which takes tens of
+        # milliseconds per drive: read them on a worker thread so the GUI
+        # thread (and the chart scrolling) never waits for it.
+        self._temp_drives = [d for d in self.multiDrive.drives if d not in self.driveTempFilter]
+        self._drive_temps: list[float | None] = [None] * len(self._temp_drives)
+        self._temp_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="smartctl")
+        self._temp_future: Future[list[float | None]] | None = None
 
         self.setWindowTitle("System Monitor")
         self.setWindowIcon(app_icon())
@@ -298,12 +309,21 @@ class MonitorWindow(QMainWindow):
         help_menu.addAction(about_act)
 
         # Get the initial information from the system
+        self._since_refresh = QElapsedTimer()
         self.refresh_metrics()
 
-        # Timer
+        # Timer.  A precise timer keeps samples a steady second apart (the
+        # default coarse timer may drift by 5%), which the scrolling relies on.
         self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.refresh_metrics)
         self.timer.start(refresh_ms)
+
+        # Smooth scrolling between samples
+        self.frame_timer = QTimer(self)
+        self.frame_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.frame_timer.timeout.connect(self.scroll_charts)
+        self.frame_timer.start(FRAME_MS)
 
         # Apply saved visibility/collapse state after the first paint so that
         # QChartView finishes initialising axes and legend before being hidden.
@@ -362,6 +382,9 @@ class MonitorWindow(QMainWindow):
     def _release(self) -> None:
         '''Stop polling and release the case fan's GPIO pin (safe to call twice).'''
         self.timer.stop()
+        self.frame_timer.stop()
+        # Wait for a smartctl run in progress (at most its 5 s timeout).
+        self._temp_pool.shutdown(wait=True, cancel_futures=True)
         if self.caseFan is not None:
             self.caseFan.close()
             self.caseFan = None
@@ -426,6 +449,55 @@ class MonitorWindow(QMainWindow):
         '''Help -> About: the version, what sysmon does, and where its settings are saved.'''
         QMessageBox.about(self, 'About sysmon', self.about_text())
 
+    def _charts(self) -> list[RollingChart]:
+        '''Every chart in the window.'''
+        charts = [self.use_chart, self.cpu_chart, self.io_chart, self.network_chart]
+        if self.fan_chart is not None:
+            charts.append(self.fan_chart)
+        return charts
+
+    def scroll_charts(self) -> None:
+        '''
+        Frame timer slot: slide each shown chart toward its newest sample by
+        the fraction of the refresh period elapsed since the last sample.
+        Hidden or collapsed charts, and a minimized window, are skipped.
+        '''
+        if self.isMinimized():
+            return
+        fraction = self._since_refresh.elapsed() / self._refresh_ms
+        for chart in self._charts():
+            if chart.isVisible():
+                chart.scrollTo(fraction)
+
+    def _read_drive_temps(self) -> list[float | None]:
+        '''
+        Read every charted drive's temperature (runs on the worker thread).
+        Each drive is handled separately so a failure only zeroes that drive's
+        value and the list stays aligned with the chart's drive series.
+        '''
+        temps: list[float | None] = []
+        for _drive in self._temp_drives:
+            try:
+                extraCmd = self.config.getValue( 'smartctl', _drive, None )
+                temps.append( self.multiDrive.driveTemp( _drive, extraCmd ))
+            except (OSError, ValueError) as e:
+                print( f"error getting temperature for {_drive}: {e}" )
+                temps.append( 0.0 )
+        return temps
+
+    def _drive_temperatures(self) -> list[float | None]:
+        '''
+        The most recent drive temperatures (None until the first reading
+        finishes), starting a new background reading if none is running.
+        '''
+        future = self._temp_future
+        if future is not None and future.done():
+            self._temp_future = None     # cleared first, so an error can't stall reading
+            self._drive_temps = future.result()
+        if self._temp_future is None and self._temp_drives:
+            self._temp_future = self._temp_pool.submit(self._read_drive_temps)
+        return self._drive_temps
+
     def refresh_metrics(self):
         '''
         Timer slot, called once per refresh period.  Each data source in
@@ -437,6 +509,8 @@ class MonitorWindow(QMainWindow):
             self._refresh_metrics()
         except Exception as error:  # pylint: disable=broad-exception-caught
             print( f"Unexpected error refreshing metrics: {error!r}" )
+        finally:
+            self._since_refresh.start()     # the charts now trail this sample
 
     def _refresh_metrics(self):
         '''Collect one sample from every data source and append it to the charts.'''
@@ -463,18 +537,8 @@ class MonitorWindow(QMainWindow):
         except (OSError, ValueError):
             temperatures.append( 0.0 )
 
-        # Obtain the drive temperatures.  Each drive is handled separately so a
-        # failure only zeroes that drive's series and the list stays aligned
-        # with the chart's series (CPU first, then each non-filtered drive).
-        for _drive in self.multiDrive.drives:
-            if _drive in self.driveTempFilter:
-                continue
-            try:
-                extraCmd = self.config.getValue( 'smartctl', _drive, None )
-                temperatures.append( self.multiDrive.driveTemp( _drive, extraCmd ))
-            except (OSError, ValueError) as e:
-                print( f"error getting temperature for {_drive}: {e}" )
-                temperatures.append( 0.0 )
+        # Drive temperatures: the latest finished background reading.
+        temperatures += self._drive_temperatures()
 
         # Obtain the NVMe Device read and write rates
         try:

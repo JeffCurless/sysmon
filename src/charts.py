@@ -9,12 +9,69 @@ its title.
 """
 from collections.abc import Callable
 
-from PyQt6.QtCore import Qt, QMargins
+from PyQt6.QtCore import Qt, QMargins, QPointF
 from PyQt6.QtGui import QColor, QPainter, QMouseEvent
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QSpacerItem, QVBoxLayout, QWidget, QGridLayout
 from PyQt6.QtCharts import QChart, QChartView, QLineSeries, QValueAxis
 
 DATA_WINDOW = 60    # samples kept per chart (one per refresh)
+
+SMOOTH_STEPS = 8    # drawn points per sample interval on the rounded lines
+
+# Smooth scrolling: the X axis trails the newest sample by one refresh period,
+# and ``RollingChart.scrollTo()`` slides it forward by a fraction of a sample
+# between refreshes.  So the newest segment is revealed gradually instead of
+# the whole chart jumping one step each second.  One extra point is kept off
+# the left edge so the lines always reach it.
+
+
+def smooth_points(points: list[QPointF], steps: int = SMOOTH_STEPS) -> list[QPointF]:
+    '''
+    Round off the corners of a line through *points* with a monotone cubic
+    (Fritsch-Carlson / Fritsch-Butland) curve.
+
+    The curve passes through every sample and never overshoots: between two
+    samples it stays between their values, so peaks keep their true height
+    and rates never dip below zero.  Each segment changes only when one of its
+    neighbours does, so appending a sample reshapes just the last two.
+
+    Parameters:
+        points - Samples in increasing x order.
+        steps  - Points drawn per segment.
+
+    Returns:
+        The points to draw: *steps* per segment, plus the last sample.
+    '''
+    n = len(points)
+    if n < 3 or steps < 2:
+        return list(points)
+    xs = [p.x() for p in points]
+    ys = [p.y() for p in points]
+    h = [xs[i + 1] - xs[i] for i in range(n - 1)]
+    d = [(ys[i + 1] - ys[i]) / h[i] for i in range(n - 1)]
+
+    # Tangents: zero at peaks, valleys and flats; otherwise a weighted
+    # harmonic mean of the neighbouring slopes, which keeps the curve monotone.
+    m = [d[0]] + [0.0] * (n - 2) + [d[-1]]
+    for i in range(1, n - 1):
+        if d[i - 1] * d[i] > 0:
+            w1 = 2 * h[i] + h[i - 1]
+            w2 = h[i] + 2 * h[i - 1]
+            m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i])
+
+    out: list[QPointF] = []
+    for i in range(n - 1):
+        y0, y1, dx = ys[i], ys[i + 1], h[i]
+        m0, m1 = m[i] * dx, m[i + 1] * dx
+        for k in range(steps):
+            t = k / steps
+            t2 = t * t
+            t3 = t2 * t
+            y = ((2 * t3 - 3 * t2 + 1) * y0 + (t3 - 2 * t2 + t) * m0
+                 + (3 * t2 - 2 * t3) * y1 + (t3 - t2) * m1)
+            out.append(QPointF(xs[i] + t * dx, y))
+    out.append(QPointF(points[-1]))
+    return out
 
 
 class ChartView(QChartView):
@@ -74,6 +131,7 @@ class RollingChart(QWidget):
         self.title = title
         self.pointWindow = window
         self.xpos   = window - 1
+        self._fraction = 0.0    # how far the X axis has scrolled toward xpos
         self.chart  = QChart()
         self.chart.setTheme(QChart.ChartTheme.ChartThemeDark)
 
@@ -101,20 +159,27 @@ class RollingChart(QWidget):
         legend_font.setPointSize(8)
         legend.setFont(legend_font)
 
+        # self.series hold the samples (one point per refresh) and are not
+        # drawn; the chart draws _lines, a rounded copy made by smooth_points().
         self.series:list[QLineSeries] = []
+        self._lines:list[QLineSeries] = []
         for name, color in series_defs:
-            s = QLineSeries()
+            s = QLineSeries(self)
             s.setName(name)
+            line = QLineSeries()
+            line.setName(name)
             if color:
                 s.setColor(color)  # QColor or string like "#RRGGBB"
+                line.setColor(color)
             self.series.append(s)
-            self.chart.addSeries(s)
+            self._lines.append(line)
+            self.chart.addSeries(line)
 
         # Setup X Axis... Note, setVisible disables all of this, however whatI
         # want is the tick count etc, but NO lable on the axis.  There does not
         # appear to be a way to do that.
         self.axis_x = QValueAxis()
-        self.axis_x.setRange(0, self.pointWindow)
+        self._set_x_range(0.0)
         self.axis_x.setMinorTickCount( 2 )
         self.axis_x.setTickCount( 10 )
         self.axis_x.setLabelFormat("%d")
@@ -128,9 +193,9 @@ class RollingChart(QWidget):
         self.chart.addAxis(self.axis_x, Qt.AlignmentFlag.AlignBottom)
         self.chart.addAxis(self.axis_y, Qt.AlignmentFlag.AlignLeft)
 
-        for s in self.series:
-            s.attachAxis(self.axis_x)
-            s.attachAxis(self.axis_y)
+        for line in self._lines:
+            line.attachAxis(self.axis_x)
+            line.attachAxis(self.axis_y)
 
         self.view = ChartView(self.chart)
         self.view.setRenderHints(QPainter.RenderHint.Antialiasing)
@@ -167,6 +232,37 @@ class RollingChart(QWidget):
         legend.setMinimumWidth(width)
         legend.setMaximumWidth(width)
 
+    def _set_x_range(self, fraction: float) -> None:
+        '''
+        Show *pointWindow* samples ending *fraction* of the way from the
+        previous sample (fraction 0) to the newest one (fraction 1).
+        '''
+        self._fraction = fraction
+        right = self.xpos - 1 + fraction
+        self.axis_x.setRange(right - self.pointWindow, right)
+
+    def _min_x_to_keep(self) -> int:
+        '''Oldest x still needed: the point at or just past the left edge.'''
+        return max(0, self.xpos - self.pointWindow - 1)
+
+    def _redraw(self) -> None:
+        '''Redraw the rounded lines from the samples (after they change).'''
+        for s, line in zip(self.series, self._lines):
+            line.replace(smooth_points(s.points()))
+
+    def scrollTo(self, fraction: float) -> None:
+        '''
+        Slide the X axis toward the newest sample, for smooth scrolling.
+
+        Parameters:
+            fraction - Time since the last ``append()`` as a fraction of the
+                       refresh period; clamped to 0..1, so a late sample
+                       pauses the chart rather than running past the data.
+        '''
+        fraction = min(1.0, max(0.0, fraction))
+        if fraction != self._fraction:
+            self._set_x_range(fraction)
+
     def append(self, values: list[float | None]):
         '''
         Append one sample (for each series) at the next x value. Handles rolling window.
@@ -189,8 +285,8 @@ class RollingChart(QWidget):
                 print( f"Bad data point {v!r}: {error}" )
 
         # Trim series to rolling window
-        min_x_to_keep = max(0, self.xpos - self.pointWindow)
-        self.axis_x.setRange(min_x_to_keep, self.xpos)
+        min_x_to_keep = self._min_x_to_keep()
+        self._set_x_range(0.0)
 
         for s in self.series:
             # Efficient trim: remove points with x < min_x_to_keep
@@ -206,13 +302,15 @@ class RollingChart(QWidget):
                     else:
                         hi = mid
                 s.replace(points[lo:])  # keep tail only
+        self._redraw()
 
     def clear(self) -> None:
         '''Clear all series data and reset the rolling X window.'''
         self.xpos = self.pointWindow - 1
-        self.axis_x.setRange(0, self.pointWindow)
+        self._set_x_range(0.0)
         for s in self.series:
             s.clear()
+        self._redraw()
 
 class scaleValues:
     '''
@@ -385,8 +483,8 @@ class RollingChartDynamic(RollingChart):
                 print( f"Bad data point {v!r}: {error}" )
 
         # Trim series to rolling window
-        min_x_to_keep = max(0, self.xpos - self.pointWindow)
-        self.axis_x.setRange(min_x_to_keep, self.xpos)
+        min_x_to_keep = self._min_x_to_keep()
+        self._set_x_range(0.0)
 
         # Only rescale the history if the tier really advanced: at the top
         # tier there is nowhere to go, so values above 1024 just stay as they
@@ -420,6 +518,7 @@ class RollingChartDynamic(RollingChart):
                 for point in points:
                     point.setY( self.scale.scaleUp(point.y()))
                 s.replace(points)
+        self._redraw()
 
     def clear(self) -> None:
         '''Clear data and reset scale to the base tier.'''

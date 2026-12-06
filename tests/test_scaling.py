@@ -7,7 +7,9 @@
 # (pytest fixtures are injected as same-named arguments; test names are their docs)
 import pytest
 
-from charts import RollingChartDynamic, scaleValues
+from PyQt6.QtCore import QPointF
+
+from charts import RollingChartDynamic, scaleValues, smooth_points
 
 TIERS = [("Bytes/s", 1), ("KiB/s", 1024), ("MiB/s", 1024**2), ("GiB/s", 1024**3)]
 
@@ -126,8 +128,8 @@ def test_window_trims_old_points(chart):
     for i in range(100):
         chart.append([i, i])
     xs = [p.x() for p in chart.series[0].points()]
-    assert len(xs) == 61                      # window + the newest point
-    assert xs[-1] - xs[0] == 60
+    assert len(xs) == 62                      # window + newest + one off the left edge
+    assert xs[-1] - xs[0] == 61
 
 
 def test_clear_resets_to_base_tier(chart):
@@ -136,3 +138,54 @@ def test_clear_resets_to_base_tier(chart):
     assert chart.scale.name == "Bytes/s"
     assert ys(chart.series[0]) == []
     assert chart.titles[-1] == "Disk I/O (Bytes/s)"
+
+
+def test_scroll_slides_axis_toward_newest_sample(chart):
+    for i in range(70):
+        chart.append([i, i])
+    # Just after a sample the axis trails it by one step ...
+    assert chart.axis_x.max() == chart.xpos - 1
+    assert chart.axis_x.max() - chart.axis_x.min() == 60
+    chart.scrollTo(0.5)
+    assert chart.axis_x.max() == pytest.approx(chart.xpos - 0.5)
+    # ... and stops at the newest sample if the next one is late.
+    chart.scrollTo(3.0)
+    assert chart.axis_x.max() == chart.xpos
+    # The lines always reach the left edge.
+    assert chart.series[0].points()[0].x() <= chart.axis_x.min()
+
+
+def test_append_resets_scroll(chart):
+    chart.append([1, 1])
+    chart.scrollTo(0.9)
+    chart.append([2, 2])
+    assert chart.axis_x.max() == chart.xpos - 1
+
+
+def _pts(ys_):
+    return [QPointF(x, y) for x, y in enumerate(ys_)]
+
+
+def test_smooth_points_passes_through_samples_without_overshoot():
+    samples = [0, 0, 95, 0, 2, 40, 40, 95, 95, 5, 0]
+    drawn = smooth_points(_pts(samples), steps=8)
+    assert len(drawn) == (len(samples) - 1) * 8 + 1
+    for i, y in enumerate(samples):                      # every sample is on the curve
+        assert drawn[i * 8].x() == i
+        assert drawn[i * 8].y() == pytest.approx(y)
+    for p in drawn:                                      # stays between its two samples
+        i = min(int(p.x()), len(samples) - 2)
+        lo, hi = sorted(samples[i:i + 2])
+        assert lo - 1e-9 <= p.y() <= hi + 1e-9
+
+
+def test_smooth_points_short_input_is_unchanged():
+    assert smooth_points(_pts([1, 5])) == _pts([1, 5])
+
+
+def test_drawn_lines_follow_the_samples(chart):
+    for v in [0, 1000, 0, 500]:
+        chart.append([v, v])
+    line = chart._lines[0]
+    assert len(line.points()) > len(chart.series[0].points())
+    assert line.points()[-1] == chart.series[0].points()[-1]
