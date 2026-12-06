@@ -16,7 +16,7 @@ from PyQt6.QtCharts import QChart, QChartView, QLineSeries, QValueAxis
 
 DATA_WINDOW = 60    # samples kept per chart (one per refresh)
 
-SMOOTH_STEPS = 8    # drawn points per sample interval on the rounded lines
+SMOOTH_STEPS = 5    # drawn points per sample interval on the rounded lines
 
 # Smooth scrolling: the X axis trails the newest sample by one refresh period,
 # and ``RollingChart.scrollTo()`` slides it forward by a fraction of a sample

@@ -1,3 +1,14 @@
+sysmon (1.0.2) unstable; urgency=medium
+
+  * Charts scroll smoothly between samples instead of jumping once a
+    second.
+  * Chart lines are drawn with rounded corners; the curve passes through
+    every sample and never overshoots.
+  * Drive temperatures (sudo smartctl) are read on a background thread,
+    so they no longer stall the window each second.
+
+ -- Jeff Curless <jeff@thecurlesses.com>  Sat, 05 Dec 2026 21:35:58 -0500
+
 sysmon (1.0.1) unstable; urgency=medium
 
   * Settings are now per user in ~/.config/sysmon/sysmon.ini and can be
