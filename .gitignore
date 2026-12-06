@@ -20,3 +20,6 @@ debian/*.debhelper.log
 
 # Built packages (build_package.sh)
 dist/
+
+# Commit message drafted for the next commit
+commit.txt
