@@ -111,6 +111,8 @@ class MonitorWindow(QMainWindow):
         # Setup problems, shown in a message box when the window first appears.
         self._warnings: list[str] = []
         self._warning_box: QMessageBox | None = None
+        # Shown once if drive temperatures have to be turned off.
+        self._smartctl_box: QMessageBox | None = None
 
         # Get all the filters loaded
         # Settings: this user's file over the built-in hardware defaults.
@@ -368,17 +370,31 @@ class MonitorWindow(QMainWindow):
         if self._warnings and self._warning_box is None:
             QTimer.singleShot(0, self._show_warnings)
 
+    def _open_warning_box(self, title: str, summary: str, details: str) -> QMessageBox:
+        '''
+        Open a non-blocking warning box, so problems are seen when sysmon is
+        started from the menu, with no terminal.  Returns the box.
+        '''
+        box = QMessageBox(QMessageBox.Icon.Warning, title, summary,
+                          QMessageBox.StandardButton.Ok, self)
+        box.setInformativeText(details)
+        box.open()
+        return box
+
     def _show_warnings(self) -> None:
-        '''
-        Show the setup problems in a non-blocking message box, so they are
-        seen when sysmon is started from the menu, with no terminal.
-        '''
-        self._warning_box = QMessageBox(QMessageBox.Icon.Warning, "sysmon settings",
-                                        "sysmon started, but some settings could not be used.",
-                                        QMessageBox.StandardButton.Ok, self)
-        self._warning_box.setInformativeText(
+        '''Show the setup problems found while building the window.'''
+        self._warning_box = self._open_warning_box(
+            "sysmon settings", "sysmon started, but some settings could not be used.",
             "\n\n".join(self._warnings) + "\n\nChange them with File \u2192 Settings.")
-        self._warning_box.open()
+
+    def _show_smartctl_error(self, reason: str) -> None:
+        '''Say (once) that drive temperatures are off because smartctl can't run.'''
+        if self._smartctl_box is None:
+            self._smartctl_box = self._open_warning_box(
+                "sysmon drive temperatures",
+                "Drive temperatures are turned off: sysmon could not run smartctl.",
+                f"{reason}\n\nDrive temperatures need passwordless sudo for smartctl "
+                "(see the README).  Restart sysmon after setting it up.")
 
     def _open_case_fan(self, pin_setting: str | None) -> GetCaseFanSpeed | None:
         '''
@@ -523,7 +539,12 @@ class MonitorWindow(QMainWindow):
         if future is not None and future.done():
             self._temp_future = None     # cleared first, so an error can't stall reading
             self._drive_temps = future.result()
-        if self._temp_future is None and self._temp_drives:
+        smartctl_error = self.multiDrive.smartctlError
+        if smartctl_error is not None:
+            # smartctl can't run (no passwordless sudo, or not installed):
+            # stop trying, and tell the user.
+            self._show_smartctl_error(smartctl_error)
+        elif self._temp_future is None and self._temp_drives:
             self._temp_future = self._temp_pool.submit(self._read_drive_temps)
         return self._drive_temps
 
@@ -594,7 +615,8 @@ class MonitorWindow(QMainWindow):
         values: list[float | None]
         try:
             p = self.cpuload.getPercentages()
-            values = [p[name] for name in self.cpuload.cpuNames]
+            # An offline core is missing from p: skip just its line (None).
+            values = [p.get(name) for name in self.cpuload.cpuNames]
         except (OSError, KeyError, IndexError, ValueError):
             values = [ None for name in self.cpuload.cpuNames ]
 

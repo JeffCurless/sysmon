@@ -1,3 +1,31 @@
+sysmon (1.0.6) unstable; urgency=medium
+
+  * The CPU Utilization chart no longer stops for good when a CPU core
+    goes offline and comes back; only the offline core's line is skipped.
+  * Drive temperatures use "sudo -n smartctl", so sudo never prompts for a
+    password.  If smartctl can't be run (no passwordless sudo, or it isn't
+    installed), drive temperatures are turned off for the session and a
+    message box says why, instead of retrying every second.
+
+ -- Jeff Curless <jeff@thecurlesses.com>  Tue, 15 Dec 2026 20:41:10 -0500
+
+sysmon (1.0.5) unstable; urgency=medium
+
+  * Depend on python3-rpi-lgpio only.  The original python3-rpi.gpio no
+    longer satisfies the dependency: it doesn't support the Pi 5, where
+    the case fan failed with "Cannot determine SOC peripheral base
+    address".  Installing sysmon now replaces it with python3-rpi-lgpio.
+
+ -- Jeff Curless <jeff@thecurlesses.com>  Tue, 15 Dec 2026 20:31:00 -0500
+
+sysmon (1.0.4) unstable; urgency=medium
+
+  * Don't crash when started from a directory sysmon can't write to (such
+    as / or /usr): RPi.GPIO is only loaded when a case fan is configured,
+    and lgpio's notification pipe goes in $XDG_RUNTIME_DIR.
+
+ -- Jeff Curless <jeff@thecurlesses.com>  Tue, 15 Dec 2026 20:16:10 -0500
+
 sysmon (1.0.3) unstable; urgency=medium
 
   * Don't crash at startup when the case-fan GPIO pin can't be claimed

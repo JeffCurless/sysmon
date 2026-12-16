@@ -60,6 +60,21 @@ def test_cpu_load_no_elapsed_time_is_zero_percent(fake_root):
     assert load.getPercentages() == {"cpu0": 0.0}   # identical snapshot, no divide-by-zero
 
 
+def test_cpu_load_core_offline_and_back(fake_root):
+    def stat(cores, busy):
+        fake_root.write("proc/stat", "".join(f"cpu{i} {busy} 0 0 100 0 0 0 0 0 0\n" for i in cores))
+    stat(range(4), 0)
+    load = CPULoad()
+    load.getPercentages()
+    stat([0, 1, 2], 100)                        # cpu3 goes offline: left out
+    assert load.getPercentages() == {"cpu0": 100.0, "cpu1": 100.0, "cpu2": 100.0}
+    stat(range(4), 200)                         # back: no interval for it yet
+    assert load.getPercentages() == {"cpu0": 100.0, "cpu1": 100.0, "cpu2": 100.0, "cpu3": 0.0}
+    stat(range(4), 300)                         # used to raise KeyError from here on
+    assert load.getPercentages() == {f"cpu{i}": 100.0 for i in range(4)}
+    assert load.cpuNames == ["cpu0", "cpu1", "cpu2", "cpu3"]
+
+
 def test_cpu_load_recorded_snapshots(fake_root):
     fake_root.copy_fixture("proc/stat.1", "proc/stat")
     load = CPULoad()
@@ -161,15 +176,15 @@ def smart(fake_root):
 
 @pytest.fixture
 def fake_smartctl(monkeypatch):
-    '''Replace subprocess.run in systemsupport; records argv, returns canned stdout.'''
+    '''Replace subprocess.run in systemsupport; records argv, returns canned output.'''
     calls = []
 
-    def install(stdout="", exc=None):
+    def install(stdout="", exc=None, returncode=0, stderr=""):
         def fake_run(cmd, **_kwargs):
             calls.append(cmd)
             if exc is not None:
                 raise exc
-            return SimpleNamespace(stdout=stdout, returncode=0)
+            return SimpleNamespace(stdout=stdout, stderr=stderr, returncode=returncode)
         monkeypatch.setattr(systemsupport.subprocess, "run", fake_run)
         return calls
     return install
@@ -203,8 +218,8 @@ def test_drive_temp_command_line(smart, fake_smartctl):
     calls = fake_smartctl("")
     smart.driveTemp("nvme0n1")
     smart.driveTemp("sda", "-d sat")
-    assert calls == [["sudo", "smartctl", "-A", "/dev/nvme0n1"],
-                     ["sudo", "smartctl", "-d", "sat", "-A", "/dev/sda"]]
+    assert calls == [["sudo", "-n", "smartctl", "-A", "/dev/nvme0n1"],
+                     ["sudo", "-n", "smartctl", "-d", "sat", "-A", "/dev/sda"]]
 
 
 @pytest.mark.parametrize("value", ['"unterminated', "-s off", "-d sat -t long", "--set=standby,now"])
@@ -212,7 +227,7 @@ def test_drive_temp_rejected_setting_runs_without_it(smart, fake_smartctl, capsy
     calls = fake_smartctl("")
     smart.driveTemp("sda", value)
     smart.driveTemp("sda", value)
-    assert calls == [["sudo", "smartctl", "-A", "/dev/sda"]] * 2
+    assert calls == [["sudo", "-n", "smartctl", "-A", "/dev/sda"]] * 2
     assert capsys.readouterr().out.count("only '-d TYPE' is allowed") == 1   # reported once
 
 
@@ -237,13 +252,43 @@ def test_smartctl_device_args_rejects_everything_else(value):
     assert systemsupport.smartctl_device_args(value) is None
 
 
-@pytest.mark.parametrize("exc", [
-    FileNotFoundError("sudo"),
-    subprocess.TimeoutExpired("smartctl", 5),
-])
-def test_drive_temp_launch_failure(smart, fake_smartctl, exc):
-    fake_smartctl(exc=exc)
+def test_drive_temp_timeout_is_retried(smart, fake_smartctl):
+    calls = fake_smartctl(exc=subprocess.TimeoutExpired("smartctl", 5))
     assert smart.driveTemp("sda") == 0.0
+    assert smart.driveTemp("sda") == 0.0
+    assert len(calls) == 2                       # may be temporary: keep trying
+    assert smart.smartctlError is None
+
+
+@pytest.mark.parametrize("stderr", [
+    "sudo: a password is required\n",                       # no passwordless sudo
+    "sudo: smartctl: command not found\n",                  # smartctl not installed
+    "",                                                     # nothing said at all
+])
+def test_drive_temp_stops_when_smartctl_cannot_run(smart, fake_smartctl, capsys, stderr):
+    calls = fake_smartctl(returncode=1, stderr=stderr)
+    assert smart.driveTemp("sda") == 0.0
+    assert smart.driveTemp("nvme0n1") == 0.0
+    assert len(calls) == 1                       # never asks sudo again
+    assert smart.smartctlError is not None
+    assert (stderr.strip() or "exit status 1") in smart.smartctlError
+    assert capsys.readouterr().out.count("Drive temperatures are off") == 1
+
+
+def test_drive_temp_stops_without_sudo(smart, fake_smartctl):
+    calls = fake_smartctl(exc=FileNotFoundError("sudo"))
+    assert smart.driveTemp("sda") == 0.0
+    assert smart.driveTemp("sda") == 0.0
+    assert len(calls) == 1
+    assert "could not run sudo" in (smart.smartctlError or "")
+
+
+def test_drive_temp_nonzero_exit_with_output_is_still_read(smart, fake_smartctl):
+    # smartctl's exit status is a bitmask, often non-zero after a good read
+    calls = fake_smartctl(fixture_text("smartctl/nvme0n1.txt"), returncode=4)
+    assert smart.driveTemp("nvme0n1") == 40.0
+    assert smart.driveTemp("nvme0n1") == 40.0
+    assert len(calls) == 2 and smart.smartctlError is None
 
 
 # --------------------------------------------------------------------------

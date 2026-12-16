@@ -28,7 +28,7 @@ Notes:
 
 - **Fan Speed chart**: only shown on a Pi 5 / CM5, because it relies on the Pi 5's `cooling_fan` kernel driver, which reports the fan's RPM. Older models have no standard fan tachometer interface, so the chart (and the optional case fan, which is drawn on it) is left out.
 - **Drive temperatures** depend on the drive, not the Pi. NVMe drives and most SATA SSDs report a temperature; SD cards and eMMC never do, and some USB-SATA adapters need an extra `smartctl` option (see [`[smartctl]`](#smartctl-per-drive-smartctl-options-optional)). Drives that can't report a temperature can be hidden from the Temperature chart with [`temp_ignore`](#drive-drive-filtering).
-- **Other Linux machines**: the CPU, disk, and network charts only use `/proc` and `/sys`, so they work on most Linux systems. However, sysmon imports `gpiozero` and `RPi.GPIO` at startup, so it is intended for, and only tested on, Raspberry Pi hardware running Raspberry Pi OS.
+- **Other Linux machines**: the CPU, disk, and network charts only use `/proc` and `/sys`, so they work on most Linux systems. However, sysmon imports `gpiozero` at startup (and `RPi.GPIO` when a case fan is configured), so it is intended for, and only tested on, Raspberry Pi hardware running Raspberry Pi OS.
 
 ## Requirements
 
@@ -75,7 +75,7 @@ To release a new version, add an entry to `debian/changelog` (`dch -i` from the 
    sudo apt install python3-pyqt6 python3-pyqt6.qtcharts python3-gpiozero python3-rpi-lgpio smartmontools
    ```
 
-   `RPi.GPIO` is provided here by `python3-rpi-lgpio`, a drop-in replacement that works on every Pi model. The original `python3-rpi.gpio` package also works on a Pi 4 or earlier, but does not support the Pi 5.
+   `RPi.GPIO` is provided here by `python3-rpi-lgpio`, a drop-in replacement that works on every Pi model. The original `python3-rpi.gpio` package does not support the Pi 5 (a case fan fails with "Cannot determine SOC peripheral base address"), so the sysmon package depends on `python3-rpi-lgpio`, which replaces it.
 
 2. Get the code:
 
@@ -90,13 +90,13 @@ To release a new version, add an entry to `debian/changelog` (`dch -i` from the 
 
 ### Drive temperatures need `sudo smartctl` without a password
 
-Drive temperatures are read by running `sudo smartctl` once per second for each drive. That only works if `sudo` can run `smartctl` without asking for a password. Raspberry Pi OS's default user already has passwordless `sudo`. For any other user, add a rule with `sudo visudo -f /etc/sudoers.d/smartctl`:
+Drive temperatures are read by running `sudo -n smartctl` once per second for each drive. That only works if `sudo` can run `smartctl` without asking for a password; `-n` means sudo never asks. Raspberry Pi OS's default user already has passwordless `sudo`. For any other user, add a rule with `sudo visudo -f /etc/sudoers.d/smartctl`:
 
 ```
 <username> ALL=(root) NOPASSWD: /usr/sbin/smartctl
 ```
 
-If a drive's temperature can't be read, its line on the Temperature chart shows 0.
+If a drive's temperature can't be read, its line on the Temperature chart shows 0. If `smartctl` can't be run at all (sudo wants a password, or smartmontools isn't installed), sysmon turns drive temperatures off for the session and says so once in a message box, instead of trying every second; set up sudo, then restart sysmon.
 
 ## Running
 
@@ -208,7 +208,7 @@ QTimer (1 s)
        ├─ CPUInfo.CPUFanSpeed             → /sys/devices/platform/cooling_fan/hwmon/*/fan1_input  (Pi 5 only)
        ├─ GetCaseFanSpeed.RPM             → GPIO interrupt timing  (optional)
        ├─ multiDriveStat.readWriteBytes() → /sys/block/<dev>/stat delta × 512
-       ├─ multiDriveStat.driveTemp()      → sudo smartctl -A /dev/<drive>
+       ├─ multiDriveStat.driveTemp()      → sudo -n smartctl -A /dev/<drive>
        └─ NetworkLoad.stats               → /sys/class/net/<iface>/statistics/{rx,tx}_bytes delta
 ```
 

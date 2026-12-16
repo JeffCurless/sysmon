@@ -217,11 +217,28 @@ class multiDriveStat():
         self._stats = [ DriveStats(_) for _ in self._drives ]
         # Drives whose rejected [smartctl] setting has already been reported.
         self._badSmartctl: set[str] = set()
+        # Why smartctl can't be run at all (sudo refused, or not installed);
+        # once set, drive temperatures are off for this session.
+        self._smartctlError: str | None = None
 
     @property
     def drives(self) -> list[str]:
         '''Names of the drives being monitored, sorted.'''
         return self._drives
+
+    @property
+    def smartctlError( self ) -> str | None:
+        '''
+        Why ``sudo smartctl`` can't be run, or None if it can (or hasn't been
+        tried).  Once set, ``driveTemp`` returns 0.0 without trying again.
+        '''
+        return self._smartctlError
+
+    def _smartctlFailed( self, reason: str ) -> None:
+        '''Turn drive temperatures off for this session, and say why (once).'''
+        if self._smartctlError is None:
+            self._smartctlError = reason
+            print( f"Drive temperatures are off: {reason}" )
 
     def driveSize( self, _drive: str ) -> int:
         '''
@@ -239,9 +256,53 @@ class multiDriveStat():
         except (OSError, ValueError):
             return 0
 
+    def _runSmartctl( self, _drive: str, extracmd: str | None ) -> str:
+        '''
+        Run ``sudo -n smartctl [-d TYPE] -A /dev/<drive>`` and return its output.
+
+        ``sudo -n`` never asks for a password: without passwordless sudo for
+        smartctl it fails at once, instead of prompting on the terminal every
+        second (or failing, and being logged, every second when there is no
+        terminal).  If smartctl can't be run at all, drive temperatures are
+        turned off for the session; see ``smartctlError``.
+
+        Returns:
+            smartctl's output, or "" if it couldn't be run.
+        '''
+        cmd = ['sudo', '-n', 'smartctl']
+        try:
+            if extracmd:
+                device_args = smartctl_device_args( extracmd )
+                if device_args is not None:
+                    cmd += device_args
+                elif _drive not in self._badSmartctl:
+                    self._badSmartctl.add( _drive )
+                    print( f"Ignoring [smartctl] {_drive} = {extracmd!r}: only '-d TYPE' is allowed" )
+            cmd += ['-A', f'/dev/{_drive}']
+            result = subprocess.run( cmd, capture_output=True, text=True,
+                                     timeout=5, check=False )
+        except FileNotFoundError as error:          # no sudo
+            self._smartctlFailed( f"could not run sudo: {error}" )
+            return ""
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print( f"Could not launch {' '.join(cmd)} error is {error}" )
+            return ""
+
+        # smartctl's exit status is a bitmask that is often non-zero even when
+        # the attributes were read, so a non-zero status alone isn't a failure.
+        # But smartctl always prints its version banner, so failing with no
+        # output means it never ran: sudo refused (it needs a password, or the
+        # user may not run smartctl), or smartctl isn't installed.
+        output = result.stdout or ""
+        if result.returncode != 0 and not output.strip():
+            detail = (result.stderr or "").strip() or f"exit status {result.returncode}"
+            self._smartctlFailed( f"'sudo -n smartctl' failed: {detail}" )
+        return output
+
     def driveTemp(self,_drive:str, extracmd = None) -> float:
         '''
-        Read a drive's temperature from ``sudo smartctl -A /dev/<drive>``.
+        Read a drive's temperature from ``sudo -n smartctl -A /dev/<drive>``
+        (see ``_runSmartctl``).
 
         The NVMe ``Temperature:`` line is used if present, then SMART attribute
         194, then 190; drives differ in which they report.
@@ -253,28 +314,12 @@ class multiDriveStat():
                        reported once and ignored.
 
         Returns:
-            The temperature in degrees C, or 0.0 if it can't be read.
+            The temperature in degrees C, or 0.0 if it can't be read (always
+            0.0 once smartctl has been found not to run).
         '''
-        cmd = ['sudo', 'smartctl']
-        try:
-            if extracmd:
-                device_args = smartctl_device_args( extracmd )
-                if device_args is not None:
-                    cmd += device_args
-                elif _drive not in self._badSmartctl:
-                    self._badSmartctl.add( _drive )
-                    print( f"Ignoring [smartctl] {_drive} = {extracmd!r}: only '-d TYPE' is allowed" )
-            cmd += ['-A', f'/dev/{_drive}']
-
-            # smartctl's exit status is a bitmask that is often non-zero even
-            # when the attributes were read, so the return code is not checked.
-            smartOutRaw = subprocess.run( cmd, capture_output=True, text=True,
-                                          timeout=5, check=False ).stdout
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            print( f"Could not launch {' '.join(cmd)} error is {error}" )
+        if self._smartctlError is not None:
             return 0.0
-
-        smartOut = [ l for l in smartOutRaw.split('\n') if l]
+        smartOut = [ l for l in self._runSmartctl( _drive, extracmd ).split('\n') if l]
         for smartAttr in ["Temperature:","194","190"]:
             try:
                 line = [l for l in smartOut if l.startswith(smartAttr)][0]
@@ -395,9 +440,11 @@ class CPULoad:
     '''
     Per-core CPU utilization, from /proc/stat.
 
-    The first reading is taken when the object is created, so the first call
-    to ``getPercentages`` covers the time since then, however long that was;
-    later calls each cover the time since the previous call.
+    The first call to ``getPercentages`` reports the average since boot (a
+    reading taken just after startup would cover almost no time); later calls
+    each cover the time since the previous call.  The cores are the ones
+    online when the object is created; one that goes offline is left out of
+    the results until it comes back.
     '''
     def __init__( self ) -> None:
         #
@@ -448,12 +495,20 @@ class CPULoad:
 
         Returns:
             A dict mapping core name to its utilization (0-100) as a float.
+            Offline cores are missing (/proc/stat leaves them out), and a core
+            that has just come back online reports 0.0 for its first interval.
         '''
         results = {}
         current = self._getRawData()
         for _item, (cur_total, cur_idle) in current.items():
-            total = cur_total - self._previousData[_item][0]
-            idle  = cur_idle  - self._previousData[_item][1]
+            previous = self._previousData.get(_item)
+            if previous is None:
+                # Back online after being offline: no previous reading, so no
+                # interval to measure yet.  This reading becomes its baseline.
+                results[_item] = 0.0
+                continue
+            total = cur_total - previous[0]
+            idle  = cur_idle  - previous[1]
             percent = 0.0 if total == 0 else ((total - idle) / total) * 100
             results[_item] = round(percent,2)
         self._previousData = current

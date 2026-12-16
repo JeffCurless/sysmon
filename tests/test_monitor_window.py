@@ -392,3 +392,39 @@ def test_unreadable_settings_file_is_a_warning(make_window, qtbot, capsys):
     window = make_window("[drive]\ntemp_ignore = sda\ntemp_ignore = sdb\n")   # duplicate key
     assert any("already exists" in w for w in window._warnings)
     assert "already exists" in capsys.readouterr().out      # still printed too
+
+
+# ---------------------------------------------------------------------------
+# smartctl that can't run; CPU cores going offline
+# ---------------------------------------------------------------------------
+
+def test_smartctl_refused_turns_drive_temps_off_once(make_window, monkeypatch, qtbot):
+    calls = []
+
+    def refused(cmd, **_kwargs):
+        calls.append(cmd)
+        return SimpleNamespace(stdout="", stderr="sudo: a password is required\n", returncode=1)
+    monkeypatch.setattr(systemsupport.subprocess, "run", refused)
+    window = make_window()
+    window.show()
+    qtbot.waitUntil(lambda: window._smartctl_box is not None and window._smartctl_box.isVisible())
+    assert "a password is required" in window._smartctl_box.informativeText()
+    box = window._smartctl_box
+    for _ in range(3):
+        window.refresh_metrics()
+    assert window._smartctl_box is box           # told once
+    assert window._temp_future is None           # and no more smartctl runs
+    assert len(calls) == 1                       # sudo was asked once, not per drive or second
+
+
+def test_offline_core_skips_only_its_line(make_window, fake_root):
+    window = make_window()
+    window.show()                                # hidden charts aren't appended to
+    stat = fake_root.root / "proc" / "stat"
+    lines = stat.read_text(encoding="utf-8").splitlines(keepends=True)
+    stat.write_text("".join(l for l in lines if not l.startswith("cpu3 ")), encoding="utf-8")
+    counts = [s.count() for s in window.use_chart.series]
+    window.refresh_metrics()
+    after = [s.count() for s in window.use_chart.series]
+    assert after[:3] == [c + 1 for c in counts[:3]]   # cpu0-2 still plotted
+    assert after[3] == counts[3]                      # cpu3 skipped

@@ -15,7 +15,7 @@ Depends: ${misc:Depends},
          python3-pyqt6,
          python3-pyqt6.qtcharts,
          python3-gpiozero,
-         python3-rpi-lgpio | python3-rpi.gpio,
+         python3-rpi-lgpio,
          smartmontools,
          sudo
 Description: graphical system monitor for Raspberry Pi

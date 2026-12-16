@@ -1,4 +1,4 @@
-.TH SYSMON 1 "November 2026" "sysmon" "User Commands"
+.TH SYSMON 1 "December 2026" "sysmon" "User Commands"
 .SH NAME
 sysmon \- graphical system monitor for Raspberry Pi
 .SH SYNOPSIS
@@ -15,7 +15,14 @@ so the user must be able to run
 .B smartctl
 through
 .B sudo
-without a password.
+without a password
+.RB ( sysmon
+runs
+.BR "sudo -n" ,
+so it is never prompted for one). If
+.B smartctl
+cannot be run, drive temperatures are turned off until sysmon is
+restarted, and a message says why.
 .SH FILES
 .TP
 .I ~/.config/sysmon/sysmon.ini

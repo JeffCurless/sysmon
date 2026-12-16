@@ -6,11 +6,50 @@
 Optional case-fan tachometer reader for sysmon, using an RPi.GPIO
 falling-edge interrupt on a BCM pin.
 """
+import os
 import time
-
-from RPi import GPIO
+from typing import Any
 
 WAIT_TIME = 1
+
+# RPi.GPIO, imported by load_gpio() when a case fan is first opened.
+GPIO: Any = None
+
+def load_gpio() -> Any:
+    '''
+    Import RPi.GPIO on first use and return it.
+
+    On a Pi 5, RPi.GPIO is the rpi-lgpio shim, and importing lgpio creates a
+    notification pipe (``.lgd-nfy*``) in the current directory, so the import
+    fails when sysmon is started from a directory it can't write to (such as
+    ``/``).  lgpio puts the pipe in ``$LG_WD`` instead when that is set, but
+    then changes the process's working directory to it.  So point LG_WD at
+    the private ``$XDG_RUNTIME_DIR`` when there is one (and LG_WD isn't set
+    already), and change back to the original directory after the import.
+
+    Importing here rather than at module level means sysmon never loads
+    lgpio unless a case fan is configured, and an import failure is
+    reported like any other GPIO error.
+
+    Returns:
+        The RPi.GPIO module.
+    '''
+    global GPIO  # pylint: disable=global-statement
+    if GPIO is None:
+        runtime_dir = os.environ.get( "XDG_RUNTIME_DIR" )
+        if runtime_dir and "LG_WD" not in os.environ and os.access( runtime_dir, os.W_OK ):
+            os.environ["LG_WD"] = runtime_dir
+        try:
+            cwd: str | None = os.getcwd()
+        except OSError:          # the directory we were started in was removed
+            cwd = None
+        try:
+            from RPi import GPIO as gpio_module  # pylint: disable=import-outside-toplevel
+        finally:
+            if cwd is not None and os.getcwd() != cwd:
+                os.chdir( cwd )
+        GPIO = gpio_module
+    return GPIO
 
 class GetCaseFanSpeed:
     '''
@@ -37,7 +76,7 @@ class GetCaseFanSpeed:
         self._closed = False
         self._rpm = 0.0
         self._t   = time.time()
-        self.GPIO = GPIO
+        self.GPIO = load_gpio()
         self.GPIO.setmode( self.GPIO.BCM )
         self.GPIO.setwarnings( False )
         self.GPIO.setup( self._tachPin, self.GPIO.IN, pull_up_down=self.GPIO.PUD_UP )
