@@ -1,3 +1,14 @@
+sysmon (1.0.3) unstable; urgency=medium
+
+  * Don't crash at startup when the case-fan GPIO pin can't be claimed
+    (for example "GPIO busy" when a fan service already drives the pin);
+    the case fan is left out instead.
+  * Setup problems (an unusable casefan setting, an unreadable settings
+    file) are shown in a message box, so they are seen when sysmon is
+    started from the menu.
+
+ -- Jeff Curless <jeff@thecurlesses.com>  Tue, 15 Dec 2026 20:07:21 -0500
+
 sysmon (1.0.2) unstable; urgency=medium
 
   * Charts scroll smoothly between samples instead of jumping once a

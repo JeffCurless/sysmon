@@ -108,11 +108,15 @@ class MonitorWindow(QMainWindow):
 
         self.settings = QSettings(APP_NAME, APP_NAME)
         self._migrate_old_settings()
+        # Setup problems, shown in a message box when the window first appears.
+        self._warnings: list[str] = []
+        self._warning_box: QMessageBox | None = None
 
         # Get all the filters loaded
         # Settings: this user's file over the built-in hardware defaults.
         userconfig.migrate(self.config_path, self._system_config_path)
         self.config = ConfigClass(self.config_path, defaults=autoconfig.render(autoconfig.detect()))
+        self._warnings += self.config.errors        # already printed by ConfigClass
         self.driveTempFilter = self.config.getValueAsList( 'drive', 'temp_ignore' )
         self.drivePerfFilter = self.config.getValueAsList( 'drive', 'perf_ignore' )
 
@@ -353,12 +357,35 @@ class MonitorWindow(QMainWindow):
         assert menu is not None
         return menu
 
-    @staticmethod
-    def _open_case_fan(pin_setting: str | None) -> GetCaseFanSpeed | None:
+    def _warn(self, message: str) -> None:
+        '''Print a setup problem and keep it for the startup message box.'''
+        print( message )
+        self._warnings.append( message )
+
+    def showEvent(self, event) -> None:  # pylint: disable=invalid-name
+        '''On first show, list any setup problems in a message box.'''
+        super().showEvent(event)
+        if self._warnings and self._warning_box is None:
+            QTimer.singleShot(0, self._show_warnings)
+
+    def _show_warnings(self) -> None:
+        '''
+        Show the setup problems in a non-blocking message box, so they are
+        seen when sysmon is started from the menu, with no terminal.
+        '''
+        self._warning_box = QMessageBox(QMessageBox.Icon.Warning, "sysmon settings",
+                                        "sysmon started, but some settings could not be used.",
+                                        QMessageBox.StandardButton.Ok, self)
+        self._warning_box.setInformativeText(
+            "\n\n".join(self._warnings) + "\n\nChange them with File \u2192 Settings.")
+        self._warning_box.open()
+
+    def _open_case_fan(self, pin_setting: str | None) -> GetCaseFanSpeed | None:
         '''
         Start the optional case-fan tachometer from the ``[cooling] casefan``
         setting.  A bad setting, or a GPIO failure (pin in use, no permission),
-        is reported and the case fan is left out instead of stopping startup.
+        is reported (see ``_warn``) and the case fan is left out instead of
+        stopping startup.
 
         Returns:
             The tachometer reader, or None if no (usable) case fan is configured.
@@ -368,15 +395,17 @@ class MonitorWindow(QMainWindow):
         try:
             pin = int(pin_setting)
         except ValueError:
-            print( f"Ignoring [cooling] casefan = {pin_setting!r}: not a GPIO pin number" )
+            self._warn( f"Ignoring [cooling] casefan = {pin_setting!r}: not a GPIO pin number" )
             return None
         if not 0 <= pin <= MAX_BCM_PIN:
-            print( f"Ignoring [cooling] casefan = {pin}: BCM GPIO pins are 0-{MAX_BCM_PIN}" )
+            self._warn( f"Ignoring [cooling] casefan = {pin}: BCM GPIO pins are 0-{MAX_BCM_PIN}" )
             return None
         try:
             return GetCaseFanSpeed(pin)
-        except (RuntimeError, ValueError, OSError) as error:
-            print( f"Ignoring [cooling] casefan = {pin}: could not set up GPIO: {error}" )
+        # Any GPIO error: the rpi-lgpio shim (Pi 5) raises lgpio.error, a bare
+        # Exception subclass (e.g. 'GPIO busy' when a fan service owns the pin).
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            self._warn( f"Ignoring [cooling] casefan = {pin}: could not set up GPIO: {error}" )
             return None
 
     def _release(self) -> None:

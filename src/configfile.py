@@ -34,6 +34,8 @@ class ConfigClass:
         self.config   = configparser.ConfigParser()
         # True once the file has actually been read (False if it is missing).
         self.loaded   = False
+        # Problems found while reading, for the caller to show the user.
+        self.errors: list[str] = []
         if defaults is not None:
             self.loadString( defaults )
         self._openConfig()
@@ -52,7 +54,7 @@ class ConfigClass:
             # The file exists but is malformed; whatever parsed before the
             # error is kept, and the file still counts as the configuration.
             self.loaded = True
-            print( f"{error}" )
+            self._report( f"Problem reading {self.filename}: {error}" )
 
     def loadString( self, text: str ) -> None:
         '''
@@ -66,7 +68,12 @@ class ConfigClass:
         try:
             self.config.read_string( text )
         except configparser.Error as error:
-            print( f"{error}" )
+            self._report( f"Problem reading built-in defaults: {error}" )
+
+    def _report( self, message: str ) -> None:
+        '''Print *message* and keep it in ``errors``.'''
+        print( message )
+        self.errors.append( message )
 
     def getValue( self, section : str, key : str, default="" ) -> str:
         '''

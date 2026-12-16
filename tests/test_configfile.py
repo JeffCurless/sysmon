@@ -114,3 +114,11 @@ def test_empty_value_is_an_empty_list(tmp_path):
     path = tmp_path / "sysmon.ini"
     path.write_text("[network]\ndevice_ignore =\n", encoding="utf-8")
     assert ConfigClass(str(path)).getValueAsList("network", "device_ignore") == []
+
+
+def test_read_errors_are_recorded(tmp_path):
+    path = tmp_path / "bad.ini"
+    path.write_text("[a]\nx = 1\nx = 2\n", encoding="utf-8")
+    cfg = ConfigClass(str(path))
+    assert len(cfg.errors) == 1 and str(path) in cfg.errors[0]
+    assert not ConfigClass(str(tmp_path / "missing.ini")).errors

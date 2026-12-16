@@ -100,6 +100,18 @@ def test_case_fan_gpio_failure_does_not_crash(make_window, gpio, capsys):
     assert "Failed to add edge detection" in capsys.readouterr().out
 
 
+def test_case_fan_lgpio_error_does_not_crash(make_window, gpio, capsys):
+    # The rpi-lgpio shim (Pi 5) raises lgpio.error, a plain Exception subclass,
+    # e.g. when a fan-control service already drives the pin; it used to escape.
+    class LgpioError(Exception):
+        """Stands in for lgpio.error."""
+    gpio.setup.side_effect = LgpioError("'GPIO busy'")
+    window = make_window("[cooling]\ncasefan = 13\n")
+    assert window.caseFan is None
+    assert series_names(window.fan_chart) == ["CPU Fan"]
+    assert "GPIO busy" in capsys.readouterr().out
+
+
 def test_case_fan_reading_reaches_chart(make_window):
     window = make_window("[cooling]\ncasefan = 18\n")
     window.show()
@@ -353,3 +365,30 @@ def test_drive_temperature_is_read_in_background(make_window, qtbot):
     qtbot.waitUntil(lambda: window._temp_future is None or window._temp_future.done())
     window.refresh_metrics()                      # picks up the finished reading
     assert nvme.points()[-1].y() == 40.0      # tests/fixtures/smartctl/nvme0n1.txt
+
+
+# ---------------------------------------------------------------------------
+# Setup warnings shown in a message box (menu launches have no terminal)
+# ---------------------------------------------------------------------------
+
+def test_setup_warnings_shown_in_message_box(make_window, gpio, qtbot):
+    gpio.setup.side_effect = RuntimeError("'GPIO busy'")
+    window = make_window("[cooling]\ncasefan = 13\n")
+    window.show()
+    qtbot.waitUntil(lambda: window._warning_box is not None and window._warning_box.isVisible())
+    assert "casefan = 13" in window._warning_box.informativeText()
+    assert "GPIO busy" in window._warning_box.informativeText()
+
+
+def test_no_message_box_without_warnings(make_window, qtbot):
+    window = make_window("[cooling]\ncasefan = 18\n")
+    window.show()
+    qtbot.waitExposed(window)
+    qtbot.wait(50)
+    assert window._warning_box is None
+
+
+def test_unreadable_settings_file_is_a_warning(make_window, qtbot, capsys):
+    window = make_window("[drive]\ntemp_ignore = sda\ntemp_ignore = sdb\n")   # duplicate key
+    assert any("already exists" in w for w in window._warnings)
+    assert "already exists" in capsys.readouterr().out      # still printed too
