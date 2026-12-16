@@ -11,4 +11,8 @@ if [ ! -x "$VENV/bin/python3" ]; then
     echo "    sudo dpkg-reconfigure sysmon" >&2
     exit 1
 fi
-exec "$VENV/bin/python3" /usr/lib/sysmon/app/src/sysmon.py "$@"
+# -s: a venv made with --system-site-packages still searches the user's
+# ~/.local site-packages, ahead of the Debian packages; leave it out so
+# pip-installed copies of PyQt6, gpiozero or RPi.GPIO can't replace the
+# packaged ones (python3-rpi-lgpio is required on the Pi 5).
+exec "$VENV/bin/python3" -s /usr/lib/sysmon/app/src/sysmon.py "$@"

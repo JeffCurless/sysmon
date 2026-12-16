@@ -59,7 +59,7 @@ sudo apt install ./dist/sysmon_*_all.deb
 The package installs:
 
 - the application in `/usr/lib/sysmon/app` (`src/` and `icons/`), run from its own Python virtual environment in `/usr/lib/sysmon/venv` (created at install time on top of the Debian-packaged PyQt6 and GPIO libraries, so nothing is downloaded with pip)
-- a `sysmon` command in `/usr/bin`
+- a `sysmon` command in `/usr/bin`, which runs the venv's Python with `-s` so that packages you install with pip into `~/.local` can't take the place of the Debian ones (a `--system-site-packages` venv would otherwise search `~/.local` first). To try sysmon against a pip-installed library, run `src/sysmon.py` from the repository instead (see [Manually](#manually))
 - a **System Tools** menu entry with the sysmon icon
 - an example configuration in `/usr/share/doc/sysmon/examples/sysmon.ini`
 
