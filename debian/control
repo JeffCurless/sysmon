@@ -2,27 +2,22 @@ Source: sysmon
 Section: utils
 Priority: optional
 Maintainer: Jeff Curless <jeff@thecurlesses.com>
-Build-Depends: debhelper-compat (= 13)
+Build-Depends: cmake,
+               debhelper-compat (= 13),
+               qt6-base-dev
 Standards-Version: 4.7.2
 Homepage: https://github.com/JeffCurless/sysmon
 Rules-Requires-Root: no
 
 Package: sysmon
-Architecture: all
-Depends: ${misc:Depends},
-         python3 (>= 3.10),
-         python3-venv,
-         python3-pyqt6,
-         python3-pyqt6.qtcharts,
-         python3-gpiozero,
-         python3-rpi-lgpio,
-         smartmontools,
-         sudo
+Architecture: any
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Recommends: smartmontools, sudo
 Description: graphical system monitor for Raspberry Pi
- sysmon is a PyQt6 desktop application that shows live rolling charts of
- CPU utilization, disk I/O, network I/O, CPU and drive temperatures, and
- fan speed, updating every second with 60 seconds of history.
+ sysmon is a desktop application that shows live rolling charts of CPU
+ utilization, disk I/O, network I/O, CPU and drive temperatures, and fan
+ speed, updating every second with 60 seconds of history.
  .
- The application runs from its own Python virtual environment in
- /usr/lib/sysmon/venv, which is created when the package is installed and
- uses the Debian-packaged PyQt6 and GPIO libraries.
+ It is written in C++ with Qt and made to disturb the system it measures as
+ little as possible. smartmontools and sudo are only used for drives whose
+ temperature the kernel doesn't report itself, such as SATA drives.

@@ -1,6 +1,6 @@
 # sysmon — System Monitor
 
-A graphical system resource monitor for Raspberry Pi based systems, built with PyQt6. It displays live rolling charts for CPU utilization, disk I/O, network I/O, temperatures, and fan speed, updated once per second with 60 seconds of history.
+A graphical system resource monitor for Raspberry Pi based systems, written in C++ with Qt 6. It displays live rolling charts for CPU utilization, disk I/O, network I/O, temperatures, and fan speed, updated once per second with 60 seconds of history.
 
 sysmon started life as *oneUpMon*, a monitor written specifically for the [Argon ONE UP](https://argon40.com/) laptop (a Raspberry Pi Compute Module 5 in a laptop case). It has since been generalized: nothing in it is tied to the ONE UP any more, and it runs on any Raspberry Pi with a desktop, whether that's a bare Pi on a desk, a Pi in a case with an NVMe drive, or a CM4/CM5 in a carrier board or a laptop or handheld build.
 
@@ -12,7 +12,7 @@ sysmon started life as *oneUpMon*, a monitor written specifically for the [Argon
 - **Temperatures** for the CPU and for every drive that reports one over SMART (NVMe, SATA, and SATA-over-USB).
 - **Fan speed** for the official Raspberry Pi 5 active cooler / fan header, plus an optional case fan read from a GPIO tachometer.
 - **Collapsible, hideable charts**, with your layout remembered between runs.
-- **Lightweight**: a single Python process polling `/proc` and `/sys` once a second; no daemon or background service.
+- **Lightweight**: a single small process that reads `/proc` and `/sys` once a second and uses about 2% of one Pi 5 core at the default window size (see [Performance](#performance)); no daemon or background service.
 
 ## Supported hardware
 
@@ -27,18 +27,14 @@ sysmon reads standard Linux kernel interfaces, so most of it works on any Raspbe
 Notes:
 
 - **Fan Speed chart**: only shown on a Pi 5 / CM5, because it relies on the Pi 5's `cooling_fan` kernel driver, which reports the fan's RPM. Older models have no standard fan tachometer interface, so the chart (and the optional case fan, which is drawn on it) is left out.
-- **Drive temperatures** depend on the drive, not the Pi. NVMe drives and most SATA SSDs report a temperature; SD cards and eMMC never do, and some USB-SATA adapters need an extra `smartctl` option (see [`[smartctl]`](#smartctl-per-drive-smartctl-options-optional)). Drives that can't report a temperature can be hidden from the Temperature chart with [`temp_ignore`](#drive-drive-filtering).
-- **Other Linux machines**: the CPU, disk, and network charts only use `/proc` and `/sys`, so they work on most Linux systems. However, sysmon imports `gpiozero` at startup (and `RPi.GPIO` when a case fan is configured), so it is intended for, and only tested on, Raspberry Pi hardware running Raspberry Pi OS.
+- **Drive temperatures** depend on the drive, not the Pi. NVMe drives and most SATA SSDs report a temperature; SD cards and eMMC never do, and some USB-SATA adapters need a `smartctl` device type (see [`[smartctl]`](#smartctl-per-drive-smartctl-options-optional)). Drives that can't report a temperature can be hidden from the Temperature chart with [`temp_ignore`](#drive-drive-filtering).
+- **Other Linux machines**: the CPU, disk, network and NVMe temperature readings use standard kernel files, so they work on most Linux systems, but sysmon is only tested on Raspberry Pi hardware running Raspberry Pi OS.
 
 ## Requirements
 
-```
-Python 3.10+
-PyQt6 (including QtCharts)
-gpiozero
-RPi.GPIO
-smartmontools (smartctl, for drive temperatures)
-```
+- Qt 6.4 or later (Qt Widgets), with its Wayland or X11 platform plugin
+- `smartmontools` and `sudo`, only for the temperature of drives without a kernel sensor (see [below](#drive-temperatures))
+- to build: CMake 3.22 or later and a C++20 compiler
 
 sysmon is a desktop (GUI) application, so it needs Raspberry Pi OS with desktop (or another distribution with a graphical session); it won't run on a headless Lite install without a display.
 
@@ -49,60 +45,60 @@ sysmon is a desktop (GUI) application, so it needs Raspberry Pi OS with desktop 
 Build the `.deb` from the repository, then install it with `apt`, which pulls in all the dependencies:
 
 ```bash
-sudo apt install debhelper              # one-time build tool
-./build_package.sh                      # tests, builds, lintian; writes dist/sysmon_<version>_all.deb
-sudo apt install ./dist/sysmon_*_all.deb
+sudo apt install debhelper cmake g++ qt6-base-dev clang-tidy   # one-time build tools
+./build_package.sh                      # tests, builds, lintian; writes dist/sysmon_<version>_<arch>.deb
+sudo apt install ./dist/sysmon_<version>_arm64.deb
 ```
 
-`build_package.sh` runs `./run_tests.sh` first and stops if any check fails, then builds with `dpkg-buildpackage -us -uc -b`, moves the results into `dist/`, cleans the build tree, and checks the `.deb` with `lintian` (if installed). Options: `--skip-tests` skips the checks, and `--install` (re)installs the new package with `apt` afterwards. The version comes from `debian/changelog`.
+`build_package.sh` runs `./run_tests.sh` first and stops if any check fails, then builds with `dpkg-buildpackage -us -uc -b`, moves the results into `dist/`, cleans the build tree, and checks the `.deb` with `lintian` (if installed). Options: `--skip-tests` skips the checks, and `--install` (re)installs the new package with `apt` afterwards. The package is for the architecture it was built on (`arm64` on 64-bit Raspberry Pi OS). The version comes from `debian/changelog`.
 
 The package installs:
 
-- the application in `/usr/lib/sysmon/app` (`src/` and `icons/`), run from its own Python virtual environment in `/usr/lib/sysmon/venv` (created at install time on top of the Debian-packaged PyQt6 and GPIO libraries, so nothing is downloaded with pip)
-- a `sysmon` command in `/usr/bin`, which runs the venv's Python with `-s` so that packages you install with pip into `~/.local` can't take the place of the Debian ones (a `--system-site-packages` venv would otherwise search `~/.local` first). To try sysmon against a pip-installed library, run `src/sysmon.py` from the repository instead (see [Manually](#manually))
+- the `sysmon` program in `/usr/bin`
 - a **System Tools** menu entry with the sysmon icon
 - an example configuration in `/usr/share/doc/sysmon/examples/sysmon.ini`
 
-Remove it with `sudo apt remove sysmon`. The package installs no configuration file: sysmon works out [defaults](#built-in-defaults) from your hardware at every start, and your own changes, made with **File → Settings**, are saved per user in `~/.config/sysmon/sysmon.ini`. The `sudo smartctl` note in step 4 still applies.
+Remove it with `sudo apt remove sysmon`. The package installs no configuration file: sysmon works out [defaults](#built-in-defaults) from your hardware at every start, and your own changes, made with **File → Settings**, are saved per user in `~/.config/sysmon/sysmon.ini`.
+
+Upgrading from a Python version (1.x) needs no changes: settings files and the saved layout keep working, and the old virtual environment is removed.
 
 To release a new version, add an entry to `debian/changelog` (`dch -i` from the `devscripts` package does this) before building.
 
-### Manually
+### From source
 
-1. Install the dependencies. On Raspberry Pi OS (Bookworm or later):
+```bash
+sudo apt install cmake g++ qt6-base-dev
+git clone https://github.com/JeffCurless/sysmon.git
+cd sysmon
+cmake -B build -DBUILD_TESTING=OFF
+cmake --build build -j4
+./build/sysmon                    # run it from here, or:
+sudo cmake --install build        # install to /usr/local
+```
 
-   ```bash
-   sudo apt install python3-pyqt6 python3-pyqt6.qtcharts python3-gpiozero python3-rpi-lgpio smartmontools
-   ```
+There is nothing to configure up front: sysmon uses [built-in defaults](#built-in-defaults), and **File → Settings** changes them.
 
-   `RPi.GPIO` is provided here by `python3-rpi-lgpio`, a drop-in replacement that works on every Pi model. The original `python3-rpi.gpio` package does not support the Pi 5 (a case fan fails with "Cannot determine SOC peripheral base address"), so the sysmon package depends on `python3-rpi-lgpio`, which replaces it.
+### Drive temperatures
 
-2. Get the code:
+For drives with a temperature sensor the kernel knows about, sysmon simply reads it (`/sys/class/hwmon`). That covers NVMe drives with no setup. SATA drives are covered too if the kernel's `drivetemp` module is loaded and the drive or its USB adapter supports it.
 
-   ```bash
-   git clone https://github.com/JeffCurless/sysmon.git
-   cd sysmon
-   ```
-
-3. Nothing to configure up front: sysmon uses [built-in defaults](#built-in-defaults), and **File → Settings** changes them. See [Configuration](#configuration) if you'd rather edit the settings file by hand.
-
-4. If you want drive temperatures and aren't using a user with passwordless `sudo`, set that up as described below.
-
-### Drive temperatures need `sudo smartctl` without a password
-
-Drive temperatures are read by running `sudo -n smartctl` once per second for each drive. That only works if `sudo` can run `smartctl` without asking for a password; `-n` means sudo never asks. Raspberry Pi OS's default user already has passwordless `sudo`. For any other user, add a rule with `sudo visudo -f /etc/sudoers.d/smartctl`:
+For any other drive, sysmon runs `sudo -n smartctl` every 5 seconds. That only works if `smartmontools` is installed and `sudo` can run `smartctl` without asking for a password; `-n` means sudo never asks. Raspberry Pi OS's default user already has passwordless `sudo`. For any other user, add a rule with `sudo visudo -f /etc/sudoers.d/smartctl`:
 
 ```
 <username> ALL=(root) NOPASSWD: /usr/sbin/smartctl
 ```
 
-If a drive's temperature can't be read, its line on the Temperature chart shows 0. If `smartctl` can't be run at all (sudo wants a password, or smartmontools isn't installed), sysmon turns drive temperatures off for the session and says so once in a message box, instead of trying every second; set up sudo, then restart sysmon.
+If a drive's temperature can't be read, its value on the Temperature chart is 0. If `smartctl` can't be run at all (sudo wants a password, or smartmontools isn't installed), sysmon turns it off for the session and says so once in a message box; set up sudo, then restart sysmon. SD cards and eMMC (`mmcblk*`) have no temperature to read, so sysmon doesn't try.
 
 ## Running
 
-```bash
-python3 src/sysmon.py    # or ./src/sysmon.py
-```
+Start **sysmon** from the System Tools menu, or run `sysmon`. Options:
+
+| Option | |
+|--------|---|
+| `--print-defaults` | Print this machine's [default settings](#built-in-defaults) as a settings file, and exit |
+| `--version` | Print the version, and exit |
+| `--help` | Print a short usage text, and exit |
 
 Settings are changed with **File → Settings** and take effect immediately (see [Configuration](#configuration)).
 
@@ -157,10 +153,10 @@ The window shows four chart rows, each with 60 seconds of history:
 | 1 | **CPU Utilization** | One line per logical CPU core, 0–100% |
 | 2 | **Disk I/O** | Read and write bytes/s per drive; auto-scales from Bytes/s through KiB/s, MiB/s, GiB/s |
 | 3 | **Network I/O** | Receive and transmit bytes/s per interface; same auto-scaling as disk |
-| 4 | **Temperature** | CPU (via `gpiozero`) and each monitored drive (via `smartctl`), 20–80 °C |
+| 4 | **Temperature** | CPU and each monitored drive, 20–80 °C |
 | 4 (right half) | **Fan Speed** | Raspberry Pi 5 / CM5 only: CPU fan RPM, plus a case fan if one is configured; 0–6000 RPM |
 
-The disk and network charts rescale automatically. When a new sample is more than 1024 in the current unit, the chart moves up one unit (all history is converted and the title changes, e.g. `Disk I/O (MiB/s)`). When everything in the 60-second window drops below 1 in the current unit, it moves back down one unit per second. At the top unit (GiB/s) the Y axis simply grows to fit.
+The disk and network charts rescale automatically: the unit in the title (e.g. `Disk I/O (MiB/s)`) and the Y axis follow the largest sample in the window. At the top unit (GiB/s) the Y axis simply grows to fit. A missing reading, such as for a CPU core that is offline, leaves a gap in its line.
 
 ### Showing, hiding and collapsing charts
 
@@ -170,7 +166,7 @@ The disk and network charts rescale automatically. When a new sample is more tha
 
 ### Menus
 
-- **File → Settings** (`Ctrl+,`) edits the settings: which drives appear on the Temperature and Disk I/O charts, which network interfaces appear, the case fan's GPIO pin, and each drive's `smartctl` device type. **Reset to defaults** fills in the [built-in defaults](#built-in-defaults). Saving applies the changes at once by rebuilding the window (chart history restarts; which charts are shown or collapsed is kept).
+- **File → Settings** (`Ctrl+,`) edits the settings: which drives appear on the Temperature and Disk I/O charts, which network interfaces appear, the case fan's GPIO pin, and each drive's `smartctl` device type. **Reset to defaults** fills in the [built-in defaults](#built-in-defaults). Saving applies the changes at once by rebuilding the charts (their history restarts; which are shown or collapsed is kept).
 - **File → Close** (`Ctrl+Q`) quits.
 - **View** shows or hides each chart.
 - **Help → Repository** opens the project's GitHub page, <https://github.com/JeffCurless/sysmon>; **Help → About** shows the version, what sysmon does, and where your settings file is.
@@ -181,38 +177,40 @@ The disk and network charts rescale automatically. When a new sample is more tha
 
 | File | Purpose |
 |------|---------|
-| `src/sysmon.py` | GUI application (the main program): window layout, menus, 1-second timer loop, config loading |
-| `src/charts.py` | Chart widgets: rolling charts with fixed or auto-scaling Y axes, and the click-the-title collapsing wrapper |
-| `src/systemsupport.py` | Hardware data: CPU load, CPU model/temperature/fan, drive stats and temperatures, network stats |
-| `src/configfile.py` | INI file reader wrapping `configparser`; never raises, always returns the caller's default |
-| `src/fanspeed.py` | Optional GPIO tachometer reader for a case fan |
-| `src/appicon.py` | Builds the window icon from `icons/` |
-| `src/autoconfig.py` | Built-in defaults from the hardware (NVMe root, Argon ONE UP), and `Settings`, which reads and writes the settings file |
-| `src/version.py` | The version number, from `debian/changelog` (the only place it's set; the package build copies it to `/usr/lib/sysmon/app/VERSION`) |
-| `src/userconfig.py` | Where the per-user settings file lives, one-time migration from `/etc/sysmon.ini`, and atomic saving |
-| `src/settingsdialog.py` | The **File → Settings** dialog |
-| `icons/` | `sysmonicon.svg` (the master icon), `sysmon<N>x<N>.png` renders of it at 16–256 px, and `make_icons.py`, which regenerates the PNGs after the SVG changes |
+| `src/main.cpp` | Start-up: command-line options, colours, icon |
+| `src/monitorwindow.cpp` | The main window: layout, menus, the refresh and scroll timers |
+| `src/rollingchart.cpp` | The charts: `RollingChart` (fixed Y axis) and `RateChart` (automatic units) |
+| `src/systemsupport.cpp` | CPU load, model, temperature and fan; drive and network counters |
+| `src/drivetemps.cpp` | Drive temperatures, from the kernel's sensors or `smartctl` |
+| `src/fanspeed.cpp` | Optional case-fan tachometer on a GPIO pin |
+| `src/configfile.cpp` | INI file reader; never fails, always falls back to defaults |
+| `src/autoconfig.cpp` | Built-in defaults from the hardware (NVMe root, Argon ONE UP), and `Settings`, which reads and writes the settings file |
+| `src/userconfig.cpp` | Where the per-user settings file lives, one-time migration from `/etc/sysmon.ini`, and atomic saving |
+| `src/settingsdialog.cpp` | The **File → Settings** dialog |
+| `icons/` | `sysmonicon.svg` (the master icon) and `sysmon<N>x<N>.png` renders of it; `cmake --build build --target icons` regenerates the PNGs after the SVG changes |
 | `sysmon.ini` | Sample settings file |
-| `tests/` | pytest suite (see [Testing](#testing)); `tests/fixtures/` holds its data files |
-| `debian/` | Debian packaging; build it with `build_package.sh` (see [Installation](#installation)) |
+| `tests/` | Qt Test suite (see [Testing](#testing)); `tests/fixtures/` holds its data files |
+| `debian/` | Debian packaging; build it with `build_package.sh` (see [Installation](#installation)). `debian/changelog` is the only place the version is set |
 
 ### Data flow
 
-Every second a `QTimer` fires `MonitorWindow.refresh_metrics()`, which calls into `systemsupport.py` and `fanspeed.py` and appends new values to each chart:
+Every second a `QTimer` calls `MonitorWindow::refresh()`, which reads each source and adds one sample to each chart:
 
 ```
 QTimer (1 s)
-  └─ refresh_metrics()
-       ├─ CPULoad.getPercentages()        → /proc/stat delta
-       ├─ CPUInfo.temperature             → gpiozero CPUTemperature (/sys/class/thermal/thermal_zone0/temp)
-       ├─ CPUInfo.CPUFanSpeed             → /sys/devices/platform/cooling_fan/hwmon/*/fan1_input  (Pi 5 only)
-       ├─ GetCaseFanSpeed.RPM             → GPIO interrupt timing  (optional)
-       ├─ multiDriveStat.readWriteBytes() → /sys/block/<dev>/stat delta × 512
-       ├─ multiDriveStat.driveTemp()      → sudo -n smartctl -A /dev/<drive>
-       └─ NetworkLoad.stats               → /sys/class/net/<iface>/statistics/{rx,tx}_bytes delta
+  └─ refresh()
+       ├─ CpuLoad::sample()            → /proc/stat delta
+       ├─ DriveIo::sample()            → /sys/block/<dev>/stat delta × 512
+       ├─ NetworkLoad::sample()        → /sys/class/net/<iface>/statistics/{rx,tx}_bytes delta
+       ├─ cpuTemperature()             → /sys/class/thermal/thermal_zone0/temp
+       ├─ DriveTemps::temperatures()   → the latest finished readings; poll() then starts the next:
+       │                                   /sys/class/hwmon/*/temp1_input (on a thread), or
+       │                                   sudo -n smartctl -A /dev/<drive> (every 5 s, in the background)
+       ├─ cpuFanSpeed()                → /sys/devices/platform/cooling_fan/hwmon/*/fan1_input  (Pi 5 only)
+       └─ CaseFan::rpm()               → pulse times queued by the kernel's GPIO driver  (optional)
 ```
 
-Each data source handles its own expected errors. A reading that fails is shown as 0 (temperatures, fan) or left as a gap, and never stops the application. `refresh_metrics()` also has a last-resort guard, because PyQt6 aborts the whole application if an exception escapes a timer callback.
+A reading that fails is shown as 0 (temperatures, fan) or left as a gap, and never stops the application.
 
 **Deltas.** CPU, disk, and network figures are differences between consecutive readings, so each sample is the activity during the last second, not a running total. For disk and network counters:
 
@@ -221,19 +219,28 @@ Each data source handles its own expected errors. A reading that fails is shown 
 
 **Hardware detection.**
 
-- **CPU model**: read once from `/proc/cpuinfo` at startup. The Fan Speed chart only appears on a Raspberry Pi 5 or Compute Module 5.
-- **CPU temperature sensor**: opened on first use and retried each second until it works, so a machine without the sensor still starts (the CPU temperature line shows 0).
-- **Drives**: auto-discovered from `/sys/block/`, skipping loop, ram, and zram devices.
-- **Network interfaces**: auto-discovered from `/sys/class/net/`.
-- **Drive temperature**: parsed from `smartctl -A` output by checking, in order: the NVMe `Temperature:` line, SMART attribute `194`, then attribute `190`. Each call has a 5-second timeout.
+- **CPU model**: read from `/proc/cpuinfo`. The Fan Speed chart only appears on a Raspberry Pi 5 or Compute Module 5.
+- **Drives**: discovered from `/sys/block/` at startup, skipping loop, ram, and zram devices.
+- **Network interfaces**: discovered from `/sys/class/net/` at startup.
 
-### Chart classes
+### Performance
 
-- **`RollingChart`**: fixed Y axis. Points older than the 60-sample window are trimmed (binary search for the cut-off); the X axis follows the newest point.
-- **`RollingChartDynamic`**: extends `RollingChart` with an automatic unit scale. A `scaleValues` object tracks the current unit (Bytes/s, KiB/s, MiB/s, GiB/s), and once the largest visible value is above 1, the Y axis ceiling is the next power of two above it (minimum 4).
-- **`CollapsibleChart`**: makes a chart collapsible. While expanded, the title is drawn inside the chart (`ChartView` turns a click above the plot area into a toggle), so no space is spent on a separate header; while collapsed, the chart is replaced by a 20 px `▶ title` bar. It also updates both titles when a dynamic chart changes unit.
+A monitor shouldn't show up in its own charts, so most of the design is about doing less:
 
-All chart classes live in `src/charts.py`. Charts keep Qt Charts' padding to a minimum and put the legend on the right. Every legend gets the width of the widest one, so the stacked charts' time axes line up. Even at the minimum window size each plot is about 135 px tall, which leaves room for the Y-axis labels.
+- **The charts are drawn once per sample.** `RollingChart` draws its lines into an off-screen strip one sample wider than the plot. Scrolling copies a different part of that strip to the screen, which takes no drawing at all.
+- **Only whole-pixel steps are shown.** The scroll timer runs just fast enough for the plot to move one pixel at a time (about 14 times a second at the default size, 30 at most). It stops while nothing on the screen moves: the window is minimized or not visible, or the charts are collapsed or flat.
+- **No `sudo` for NVMe temperatures.** Each `sudo smartctl` run costs about 27 ms of CPU time; reading the kernel's sensor costs almost none.
+- **The fan doesn't interrupt.** The kernel timestamps tachometer pulses and queues them, and sysmon collects them once a second.
+
+Measured on a Compute Module 5 at the default window size, with all five charts shown and an NVMe drive (percent of one core, over 25 seconds):
+
+| | 1.0.7 (Python, Qt Charts) | 2.0.0 (C++) |
+|---|---:|---:|
+| sysmon | 11.7% | 1.7% |
+| `sudo smartctl` | 3.0% | 0% |
+| Wayland compositor (labwc) | 1.8% | 1.5% |
+| **Total** | **16.5%** | **3.2%** |
+| Memory (PSS) | 75 MB | 35 MB |
 
 ## Configuration
 
@@ -245,13 +252,13 @@ Older versions used a shared `/etc/sysmon.ini`. If it exists and you have no per
 
 ### Built-in defaults
 
-sysmon works these out from the hardware at every start (`src/autoconfig.py`):
+sysmon works these out from the hardware at every start (`src/autoconfig.cpp`):
 
 - **`lo`** is always hidden from the Network I/O chart.
 - If the **root filesystem is on an NVMe drive**, `mmcblk0` (the SD card or eMMC) is hidden from both the Temperature and Disk I/O charts.
 - On an **Argon ONE UP**, `eth0` is hidden: the CM5 module has an Ethernet controller, but the ONE UP doesn't wire it to a port. A ONE UP is recognised as a Compute Module 5 with the laptop's built-in keyboard (USB `6080:8060` or `6080:8061`) or built-in display (EDID manufacturer `BOE`, product `0x088b`). The CM5 on its own can't be told apart from other carrier boards.
 
-To see the defaults for your machine, run `python3 src/autoconfig.py` (it prints them as a settings file, with what was detected at the top).
+To see the defaults for your machine, run `sysmon --print-defaults` (it prints them as a settings file, with what was detected at the top).
 
 List values are comma-separated; spaces and double quotes around items are ignored, so `lo, eth0` and `"lo,eth0"` are equivalent.
 
@@ -300,15 +307,15 @@ Enables monitoring of a case fan connected to a GPIO pin via its tachometer wire
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `casefan` | *(disabled)* | BCM GPIO pin number (0–27) connected to the fan tachometer. An invalid value, or a pin that can't be set up (e.g. already in use), is ignored with a message on the console and only the CPU fan is shown. The pin uses a pull-up and a falling-edge interrupt; RPM is calculated from the time between pulses, assuming 2 pulses per revolution. Pulses less than 5 ms apart are ignored as noise, and the reading drops to 0 if no pulse arrives for 1 second (fan stopped). |
+| `casefan` | *(disabled)* | BCM GPIO pin number (0–27) connected to the fan tachometer. An invalid value, or a pin that can't be set up (e.g. already in use), is ignored with a message and only the CPU fan is shown. The pin is set to an input with a pull-up; RPM is the average over the last second, from the times of the falling edges, assuming 2 pulses per revolution. Your user must be able to open `/dev/gpiochip*` (on Raspberry Pi OS, be in the `gpio` group). Pulses less than 5 ms apart are ignored as noise, and the reading drops to 0 if no pulse arrives for 1 second (fan stopped). |
 
-The GPIO pin is released when the window closes.
+The GPIO pin is released when sysmon exits.
 
 ---
 
 ### `[smartctl]`: per-drive smartctl options (optional)
 
-Some drives need a `smartctl` device type to be read correctly; for example, drives behind a USB-SATA bridge need `-d sat`. Add one entry per drive that needs it, or choose the type in **File → Settings**.
+Some drives need a `smartctl` device type to be read correctly; for example, drives behind a USB-SATA bridge need `-d sat`. Add one entry per drive that needs it, or choose the type in **File → Settings**. It isn't used for drives whose temperature comes from the [kernel's sensor](#drive-temperatures).
 
 ```ini
 [smartctl]
@@ -325,35 +332,22 @@ Without an entry, the command is `sudo smartctl -A /dev/<device>`. Because `smar
 ## Testing
 
 ```bash
-sudo apt install python3-pytest python3-pytestqt python3-hypothesis   # or: pip install -r requirements-dev.txt
-python3 -m pytest
+./run_tests.sh                    # build with warnings as errors, all tests, clang-tidy
+./run_tests.sh -R rollingchart    # extra arguments go to ctest
 ```
 
-The tests never touch real hardware. Kernel files come from a temporary fake `/proc` and `/sys` built from recorded data in `tests/fixtures/`, `smartctl` and `RPi.GPIO` are replaced with fakes, and Qt runs headless. So the suite also runs on a machine that isn't a Raspberry Pi.
+It builds in `build/`. `clang-tidy` (configured in `.clang-tidy`) takes most of the time, about a minute and a half on a Pi 5; for just the tests, use `cmake --build build && ctest --test-dir build -j4`.
+
+The tests never touch real hardware. Kernel files come from a temporary fake `/proc` and `/sys` built from recorded data in `tests/fixtures/`, `sudo` is replaced with a script, and Qt runs headless. So the suite also runs on a machine that isn't a Raspberry Pi.
 
 | File | Covers |
 |------|--------|
-| `test_systemsupport.py` | CPU %, drive and network discovery and deltas (including counter resets and failed reads), `smartctl` parsing for NVMe / SATA / USB-bridge / SD card, CPU model, temperature, and fan |
-| `test_configfile.py` | values, lists, defaults, unparseable files, and the deliberate duplicate key in `tests/fixtures/test.ini` |
-| `test_fanspeed.py` | RPM calculation, bounce rejection, stopped-fan timeout, GPIO setup and release |
-| `test_scaling.py` | unit tiers and Y-axis sizing for the disk and network charts |
-| `test_monitor_window.py` | the main window: case fan setup (including bad pins), drive filters, collapsing charts by their title, plot height at the minimum window size, saved view settings and their migration from oneUpMon, migrating `/etc/sysmon.ini`, rebuilding the window after File → Settings (releasing the case fan's GPIO pin first), and the Help → Repository link |
-| `test_icons.py` | every icon size exists at its stated size, and the window icon loads them |
-| `test_autoconfig.py` | built-in defaults: root disk detection (NVMe, SD, whole disk), Argon ONE UP detection by keyboard or display (and not on a Pi 5 or a plain CM5); writing and reading back settings, including empty lists overriding defaults |
-| `test_version.py` | the version comes from `debian/changelog` and matches what dpkg builds the package with |
-| `test_userconfig.py` | the per-user settings path, one-time migration from `/etc/sysmon.ini`, and atomic saving |
-| `test_settingsdialog.py` | the File → Settings form: showing and editing settings, keeping settings for absent devices, rejecting invalid `smartctl` types, Reset to defaults |
-| `test_rolling_chart_properties.py` | [hypothesis](https://hypothesis.readthedocs.io/) property tests: random traffic must always display correctly and stay on-screen (skipped if hypothesis isn't installed) |
-
-Linting and type checking use the project's `.pylintrc` and `mypy.ini`; both currently report no issues:
-
-```bash
-pylint src/*.py tests/*.py icons/*.py
-mypy src/*.py tests/*.py icons/*.py
-```
-
-To run the tests, pylint, and mypy in one go (extra arguments are passed to pytest):
-
-```bash
-./run_tests.sh
-```
+| `test_systemsupport.cpp` | CPU %, drive and network discovery and deltas (including counter resets and failed reads), CPU model, temperature, and fan |
+| `test_drivetemps.cpp` | choosing the kernel sensor or `smartctl`, parsing `smartctl` output for NVMe / SATA / USB-bridge / SD card, allowing only `-d TYPE`, and turning `smartctl` off when it can't run |
+| `test_fanspeed.cpp` | RPM calculation, bounce rejection, stopped-fan timeout (claiming a real pin isn't tested) |
+| `test_configfile.cpp` | values, lists, defaults, unparseable files, and the deliberate duplicate key in `tests/fixtures/test.ini` |
+| `test_autoconfig.cpp` | built-in defaults: root disk and Argon ONE UP detection; writing and reading back settings |
+| `test_userconfig.cpp` | the per-user settings path, one-time migration from `/etc/sysmon.ini`, and atomic saving |
+| `test_rollingchart.cpp` | units and Y-axis sizing (including random traffic), smoothing, repainting only for whole-pixel steps, lines staying put when a sample arrives, gaps, and collapsing |
+| `test_settingsdialog.cpp` | the File → Settings form |
+| `test_monitorwindow.cpp` | the main window: filters, samples reaching the charts, showing and collapsing charts, plot sizes, applying new settings, saved layout and its migration from oneUpMon, and warnings |

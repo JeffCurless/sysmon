@@ -4,23 +4,20 @@
 # Copyright (c) 2026 Jeff Curless
 # See the LICENSE file in the project root for the full license text.
 
-# Run every check for sysmon: the pytest suite, pylint, and mypy.
+# Run every check for sysmon: build with warnings as errors, the tests, and
+# clang-tidy (about a minute and a half on a Pi 5).
 #
-# Usage:  ./run_tests.sh [pytest args...]
-#   e.g.  ./run_tests.sh -k scaling -v
+# Usage:  ./run_tests.sh [ctest args...]
+#   e.g.  ./run_tests.sh -R rollingchart
 #
-# Each check runs even if an earlier one fails; the script exits non-zero
-# if any check failed.  A tool that isn't installed is reported and counted
-# as a failure, so a clean run really means everything was checked.
+# The build goes in build/.  Tests and clang-tidy both run even if the other
+# fails; the script exits non-zero if anything failed or isn't installed.
 
 set -u
 
-# Run from the repo root so the configs (pytest.ini, .pylintrc, mypy.ini) apply.
 cd "$(dirname "$(readlink -f "$0")")" || exit 1
 
-# Tests run headless (conftest.py also sets this, but be explicit).
-export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
-
+jobs=$(nproc)
 failed=()
 
 run() {
@@ -34,33 +31,27 @@ run() {
     fi
 }
 
-have_module() {
-    python3 -c "import $1" 2>/dev/null
+build() {
+    cmake -B build -DBUILD_TESTING=ON -DSYSMON_WERROR=ON >/dev/null && cmake --build build -j "$jobs"
 }
 
-if have_module pytest; then
-    run pytest python3 -m pytest "$@"
-else
-    printf '\n==== pytest ====\npytest is not installed (see requirements-dev.txt)\n'
-    failed+=(pytest)
+tidy() {
+    printf '%s\n' src/*.cpp icons/*.cpp | xargs -P "$jobs" -n 1 clang-tidy -p build --quiet 2>/dev/null
+}
+
+run build build
+if [ ${#failed[@]} -ne 0 ]; then
+    echo "Failed: build"
+    exit 1
 fi
 
-if command -v pylint >/dev/null; then
-    run pylint pylint src/*.py tests/*.py icons/*.py
-else
-    printf '\n==== pylint ====\npylint is not installed\n'
-    failed+=(pylint)
-fi
+run tests ctest --test-dir build -j "$jobs" --output-on-failure "$@"
 
-if command -v mypy >/dev/null; then
-    run mypy mypy src/*.py tests/*.py icons/*.py
+if command -v clang-tidy >/dev/null; then
+    run clang-tidy tidy
 else
-    printf '\n==== mypy ====\nmypy is not installed\n'
-    failed+=(mypy)
-fi
-
-if ! have_module hypothesis; then
-    printf '\nNote: hypothesis is not installed, so the property tests were skipped.\n'
+    printf '\n==== clang-tidy ====\nclang-tidy is not installed (sudo apt install clang-tidy)\n'
+    failed+=(clang-tidy)
 fi
 
 printf '\n==== Summary ====\n'

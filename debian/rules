@@ -4,24 +4,15 @@
 # Copyright (c) 2026 Jeff Curless
 # See the LICENSE file in the project root for the full license text.
 
-APPDIR   = debian/sysmon/usr/lib/sysmon/app
-ICONDIR  = debian/sysmon/usr/share/icons/hicolor
-# Must match the sysmon<N>x<N>.png files in icons/ (see icons/make_icons.py).
-ICON_SIZES = 16 22 24 32 48 64 128 256
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 
 %:
-	dh $@
+	dh $@ --buildsystem=cmake --builddirectory=debian/build
 
-override_dh_auto_install:
-	install -D -m 0755 -t $(APPDIR)/src src/sysmon.py src/systemsupport.py
-	install -D -m 0644 -t $(APPDIR)/src src/configfile.py src/fanspeed.py src/appicon.py src/charts.py src/autoconfig.py \
-		src/userconfig.py src/settingsdialog.py src/version.py
-	# The version shown in Help -> About comes from the changelog, like the package's.
-	dpkg-parsechangelog -S Version > $(APPDIR)/VERSION
-	chmod 0644 $(APPDIR)/VERSION
-	install -D -m 0644 -t $(APPDIR)/icons icons/sysmonicon.svg \
-		$(foreach n,$(ICON_SIZES),icons/sysmon$(n)x$(n).png)
-	install -D -m 0755 debian/sysmon.launcher debian/sysmon/usr/bin/sysmon
-	install -D -m 0644 debian/sysmon.desktop debian/sysmon/usr/share/applications/sysmon.desktop
-	install -D -m 0644 icons/sysmonicon.svg $(ICONDIR)/scalable/apps/sysmon.svg
-	$(foreach n,$(ICON_SIZES),install -D -m 0644 icons/sysmon$(n)x$(n).png $(ICONDIR)/$(n)x$(n)/apps/sysmon.png;)
+# build_package.sh runs the tests (and clang-tidy) beforehand.
+override_dh_auto_configure:
+	dh_auto_configure -- -DBUILD_TESTING=OFF
+
+# No separate package of debugging symbols.
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym
