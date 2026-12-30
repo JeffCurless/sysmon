@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Jeff Curless
+# See the LICENSE file in the project root for the full license text.
+
+# bugprone-easily-swappable-parameters and the like flag ordinary signatures;
+# the analyzer's NewDeleteLeaks doesn't know that Qt parents own their children.
+Checks: >
+    -*,
+    bugprone-*,
+    clang-analyzer-*,
+    concurrency-*,
+    misc-unused-*,
+    modernize-use-override,
+    modernize-use-nullptr,
+    performance-*,
+    readability-container-size-empty,
+    readability-redundant-*,
+    -bugprone-easily-swappable-parameters,
+    -bugprone-throwing-static-initialization,
+    -clang-analyzer-cplusplus.NewDeleteLeaks,
+    -performance-enum-size
+WarningsAsErrors: '*'
+HeaderFilterRegex: '/src/.*\.h$'

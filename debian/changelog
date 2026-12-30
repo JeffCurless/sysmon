@@ -1,3 +1,29 @@
+sysmon (2.0.0) unstable; urgency=medium
+
+  * Rewritten in C++ (it was Python with PyQt6), to use much less CPU and
+    memory.  Settings files and the saved window layout keep working.
+  * Charts are drawn by sysmon itself instead of Qt Charts, and scrolling
+    only repaints when the plot has moved by a whole pixel.
+  * Drive temperatures come from the kernel's sensor (hwmon) when the drive
+    has one, as NVMe drives do.  "sudo smartctl" is only used for other
+    drives, every 5 seconds instead of every second, and never for SD cards
+    or eMMC, which have no temperature.  smartmontools and sudo are now
+    recommended rather than required.
+  * The case fan is read through the kernel's GPIO interface.  Its speed is
+    now the average over the last second, not the last pulse alone.
+  * The disk and network charts switch straight to the right unit instead
+    of moving one unit per second.
+  * A missing reading leaves a gap in the line.
+  * A drive or interface that can't be read is reported once, not every
+    second, and closing the window no longer waits for smartctl.
+  * File -> Settings rebuilds the charts in the same window.
+  * New options: --print-defaults (replacing autoconfig.py), --version and
+    --help.
+  * The package now depends on the architecture and no longer needs Python
+    or a virtual environment.
+
+ -- Jeff Curless <jeff@thecurlesses.com>  Wed, 30 Dec 2026 12:30:00 -0500
+
 sysmon (1.0.7) unstable; urgency=medium
 
   * Run with python3 -s, so Python packages installed with pip in

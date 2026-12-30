@@ -1,6 +1,9 @@
 # Not part of the published project
 
-# Generated files
+# C++ build output (run_tests.sh, cmake)
+build/
+
+# Left over from the Python versions (before 2.0.0)
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -12,6 +15,7 @@ __pycache__/
 
 # Debian package build output
 debian/sysmon/
+debian/build/
 debian/.debhelper/
 debian/debhelper-build-stamp
 debian/files

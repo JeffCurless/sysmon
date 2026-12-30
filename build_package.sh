@@ -43,27 +43,30 @@ die()  { echo "build_package.sh: $*" >&2; exit 1; }
 step "Checking build tools"
 command -v dpkg-buildpackage >/dev/null || die "dpkg-buildpackage not found (sudo apt install dpkg-dev)"
 command -v dpkg-parsechangelog >/dev/null || die "dpkg-parsechangelog not found (sudo apt install dpkg-dev)"
-dpkg -s debhelper >/dev/null 2>&1 || die "debhelper is not installed (sudo apt install debhelper)"
+for tool in debhelper cmake qt6-base-dev; do
+    dpkg -s "$tool" >/dev/null 2>&1 || die "$tool is not installed (sudo apt install $tool)"
+done
 
 package=$(dpkg-parsechangelog -S Source)
 version=$(dpkg-parsechangelog -S Version)
-echo "Building $package $version"
+arch=$(dpkg --print-architecture)
+echo "Building $package $version for $arch"
 
 # The PNG icons are committed, not generated during the build; make sure none is missing.
 for size in 16 22 24 32 48 64 128 256; do
-    [ -f "icons/sysmon${size}x${size}.png" ] || die "icons/sysmon${size}x${size}.png is missing; run: python3 icons/make_icons.py"
+    [ -f "icons/sysmon${size}x${size}.png" ] || die "icons/sysmon${size}x${size}.png is missing; run: cmake --build build --target icons"
 done
 
 if [ "$run_tests" -eq 1 ]; then
-    step "Running tests, pylint and mypy"
+    step "Running tests and clang-tidy"
     ./run_tests.sh || die "checks failed; fix them or rerun with --skip-tests"
 fi
 
 step "Building package"
-dpkg-buildpackage -us -uc -b
+dpkg-buildpackage -us -uc -b -j"$(nproc)"
 
 parent=$(dirname "$PWD")
-deb="${package}_${version}_all.deb"
+deb="${package}_${version}_${arch}.deb"
 [ -f "$parent/$deb" ] || die "expected $parent/$deb was not produced"
 
 mkdir -p dist

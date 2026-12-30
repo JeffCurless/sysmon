@@ -3,26 +3,39 @@
 sysmon \- graphical system monitor for Raspberry Pi
 .SH SYNOPSIS
 .B sysmon
+.RB [ \-\-print\-defaults " | " \-\-version " | " \-\-help ]
 .SH DESCRIPTION
 .B sysmon
 shows live rolling charts of CPU utilization, disk I/O, network I/O,
 CPU and drive temperatures, and fan speed, updating every second with
 60 seconds of history. It requires a graphical desktop session.
 .PP
-Drive temperatures are read with
-.BR "sudo smartctl" ,
-so the user must be able to run
+Drive temperatures come from the kernel for drives that have a sensor it
+knows, which includes NVMe drives. For others, such as SATA drives, sysmon runs
+.B "sudo smartctl"
+every 5 seconds, so the user must be able to run
 .B smartctl
 through
 .B sudo
 without a password
 .RB ( sysmon
 runs
-.BR "sudo -n" ,
+.BR "sudo \-n" ,
 so it is never prompted for one). If
 .B smartctl
-cannot be run, drive temperatures are turned off until sysmon is
+cannot be run, those temperatures are turned off until sysmon is
 restarted, and a message says why.
+.SH OPTIONS
+.TP
+.B \-\-print\-defaults
+Print the settings sysmon would use on this machine without a settings
+file, and exit.
+.TP
+.B \-\-version
+Print the version and exit.
+.TP
+.B \-\-help
+Print a short usage text and exit.
 .SH FILES
 .TP
 .I ~/.config/sysmon/sysmon.ini
@@ -56,9 +69,5 @@ An annotated example is installed at
 Used by older versions. If it exists and the per-user file does not,
 it is copied to the per-user file the first time sysmon runs, and is
 not read after that.
-.TP
-.I /usr/lib/sysmon/venv
-Python virtual environment the application runs in, created when the
-package is configured.
 .SH SEE ALSO
 .BR smartctl (8)
